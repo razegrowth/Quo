@@ -2380,28 +2380,145 @@ private struct AgentsPicture: View {
     }
 }
 
-/// How an agent finds Quo: the MCP server inside the app, added to Claude
-/// Code with one click, or its command copied for any other agent.
+/// How any MCP agent connects to Quo: one-click setup for top-tier agents plus
+/// agent-agnostic stdio command and JSON config, styled to match FilterListRows.
 private struct AgentSetup: View {
-    @State private var said: String?
+    @State private var status: [AgentMCP.Client: String] = [:]
+    @State private var working: Set<AgentMCP.Client> = []
+    @State private var copied: String?
+    @State private var open: Set<String> = []
+    @Environment(\.roomySettings) private var roomy
+
+    private func copy(_ text: String, tag: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        copied = tag
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            if copied == tag { copied = nil }
+        }
+    }
+
+    private func toggle(_ id: String) {
+        withAnimation(Motion.quick) {
+            if open.contains(id) { open.remove(id) } else { open.insert(id) }
+        }
+    }
+
+    private func infoIcon(_ id: String, help: String) -> some View {
+        Button { toggle(id) } label: {
+            Image(systemName: open.contains(id) ? "info.circle.fill" : "info.circle")
+                .font(.system(size: 12))
+                .foregroundStyle(Palette.muted)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .help(help)
+    }
 
     var body: some View {
         Rule()
         SettingRow(icon: "puzzlepiece.extension", title: "Connect an agent",
-                   detail: said ?? AgentMCP.addCommand,
-                   more: "\(Store.name)'s MCP server is the app itself, started with --mcp. Claude Code: \(AgentMCP.addCommand). Codex: codex mcp add \(AgentMCP.serverName) -- \(AgentMCP.quotedPath) --mcp. Any other agent: run \(AgentMCP.quotedPath) --mcp as a stdio server.") {
-            HStack(spacing: 6) {
-                Pill("Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(AgentMCP.addCommand, forType: .string)
-                    said = "Copied"
+                   detail: "Built-in stdio MCP server, works with multiple agents at once",
+                   more: "\(Store.name)'s MCP server is the app itself, started with --mcp. Use Add for a supported client below, or copy the stdio command or JSON config for any other MCP client.") {
+            EmptyView()
+        }
+        VStack(spacing: 0) {
+            ForEach(Array(AgentMCP.Client.allCases.enumerated()), id: \.element.id) { index, client in
+                if index > 0 { WellRule() }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        WellTile(symbol: client.symbol)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(client.title)
+                                .font(.system(size: roomy ? 13.5 : 12.5))
+                                .foregroundStyle(Palette.ink)
+                                .lineLimit(1)
+                            Text(status[client] ?? client.summary)
+                                .font(.system(size: roomy ? 12 : 11))
+                                .foregroundStyle(Palette.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .help(client.detail)
+                        Spacer(minLength: 8)
+                        infoIcon(client.id, help: "Show command")
+                        WellButton(title: copied == client.id ? "Copied" : "Copy") {
+                            copy(client.detail, tag: client.id)
+                        }
+                        if working.contains(client) {
+                            ProgressView().controlSize(.small).padding(.horizontal, 8)
+                        } else {
+                            WellButton(title: "Add") {
+                                working.insert(client)
+                                status[client] = "Adding…"
+                                AgentMCP.add(client) { said in
+                                    working.remove(client)
+                                    status[client] = said
+                                }
+                            }
+                        }
+                    }
+                    if open.contains(client.id) {
+                        Text(client.detail)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Palette.muted)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, roomy ? 38 : 36)
+                            .padding(.trailing, 4)
+                    }
                 }
-                Pill("Add to Claude Code") {
-                    said = "Adding…"
-                    AgentMCP.addToClaudeCode { said = $0 }
+                .padding(.leading, 10)
+                .padding(.trailing, 8)
+                .padding(.vertical, roomy ? 9 : 8)
+            }
+
+            WellRule()
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    WellTile(symbol: "chevron.left.forwardslash.chevron.right")
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Any other MCP client")
+                            .font(.system(size: roomy ? 13.5 : 12.5))
+                            .foregroundStyle(Palette.ink)
+                            .lineLimit(1)
+                        Text("Grok Build, Claude Desktop, Windsurf, Zed, VS Code, OpenCode…")
+                            .font(.system(size: roomy ? 12 : 11))
+                            .foregroundStyle(Palette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    infoIcon("generic", help: "Show command and JSON config")
+                    WellButton(title: copied == "cmd" ? "Copied" : "Copy command") {
+                        copy(AgentMCP.stdioCommand, tag: "cmd")
+                    }
+                    WellButton(title: copied == "json" ? "Copied" : "Copy JSON") {
+                        copy(AgentMCP.mcpJSON, tag: "json")
+                    }
+                }
+                if open.contains("generic") {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Command: \(AgentMCP.executable)")
+                        Text("Args: --mcp")
+                        Text(AgentMCP.mcpJSON)
+                            .padding(.top, 4)
+                    }
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Palette.muted)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, roomy ? 38 : 36)
+                    .padding(.trailing, 4)
                 }
             }
+            .padding(.leading, 10)
+            .padding(.trailing, 8)
+            .padding(.vertical, roomy ? 9 : 8)
         }
+        .well()
+        .padding(.leading, SettingsPanel.textInset)
+        .padding(.trailing, 14)
+        .padding(.bottom, 12)
     }
 }
 

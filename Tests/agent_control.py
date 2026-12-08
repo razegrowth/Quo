@@ -242,7 +242,7 @@ def main():
         sv.cmd({"do": "open", "url": f"{BASE}/private-one", "private": True})
         time.sleep(1)
 
-        # ---- the first agent: nothing until allowed
+        # ---- the first agent: nothing until allowed; a second queues behind it
         a = Client("claude-code"); clients.append(a)
         n = a.send("tools/call", {"name": "open_tab", "arguments": {"url": f"{BASE}/form"}})
         t.ok("the question is up", until(lambda: agents().get("state") == "asking"), agents())
@@ -254,11 +254,39 @@ def main():
         tabs_before = {x["id"] for x in sv.cmd({"do": "tabs"})["tabs"]}
         t.ok("no agent tab yet", not any(x.get("bench") and x["id"] not in (yours,) for x in sv.cmd({"do": "tabs"})["tabs"]
                                         if x["url"].endswith("/form")), tabs_before)
-        other = raw_connect()
-        t.ok("a second agent is turned away", code(other) == "busy", other)
+        # A second agent connects while the first is asking: queued, not turned away.
+        co = Client("codex"); clients.append(co)
+        n2 = co.send("tools/call", {"name": "open_tab", "arguments": {"url": f"{BASE}/form"}})
+        t.ok("a second agent queues behind the first", until(lambda: agents().get("asking") == 2), agents())
         agents("allow")
         opened, err = said("open_tab", {}, a.answer(n))
         t.ok("allowed: its tab opens", not err and opened.get("page") == "p1" and opened["url"].endswith("/form"), opened)
+        t.ok("second question moves to the front", until(lambda: agents().get("state") == "asking" and agents().get("client") == "Codex"), agents())
+        agents("allow")
+        opened2, err2 = said("open_tab", {}, co.answer(n2))
+        t.ok("second agent allowed concurrently and opens its own tab",
+             not err2 and opened2.get("page") == "p1" and opened2["url"].endswith("/form"), opened2)
+        st = agents("draw")
+        t.ok("both agents are allowed concurrently", st.get("allowed") == 2 and st.get("count") == 2, st)
+        t.ok("Stop All pill is drawn for concurrent agents", st.get("pillDrawn") is True, st)
+        # Both work concurrently in isolated tabs without clobbering each other.
+        l1, e1 = a.tool("list_tabs")
+        l2, e2 = co.tool("list_tabs")
+        t.ok("concurrent agents each see only their own tab",
+             not e1 and not e2 and len(l1.get("tabs", [])) == 1 and len(l2.get("tabs", [])) == 1, (l1, l2))
+        r1, e1 = a.tool("read_page", page="p1")
+        r2, e2 = co.tool("read_page", page="p1")
+        t.ok("both agents read their pages concurrently",
+             not e1 and not e2 and node(r1, "textbox", "Name") and node(r2, "textbox", "Name"), (r1, r2))
+        # Stopping just the second agent leaves the first running.
+        co.tool("close_tab", page="p1")
+        agents("stop", client="Codex")
+        t.ok("stopping one agent leaves the other active",
+             until(lambda: agents().get("allowed") == 1 and agents().get("client") == "Claude Code"), agents())
+        x2, e2 = co.tool("list_tabs")
+        t.ok("stopped agent hears stopped while the other keeps working", e2 and code(x2) == "stopped", x2)
+        co.close()
+        a.tool("read_page", page="p1")
         t.ok("allowed, without your tabs", agents().get("state") == "allowed" and agents().get("seesTabs") is False)
         first_tab = agents().get("workingOn")
         t.ok("the dot is on the tab it works in, and only there", first_tab and agents().get("marked") == [first_tab], agents())

@@ -551,4 +551,47 @@ final class AgentControlTests: XCTestCase {
         XCTAssertNil(AgentRules.key("ctrl+y"))
     }
 
+    func testPerSessionPageKeysDoNotClobberEachOther() async throws {
+        let web = try await page("""
+            <!doctype html><title>shared</title>
+            <label>First <input id=a value="one"></label>
+            <label>Second <input id=b value="two"></label>
+            """)
+        defer { web.removeFromSuperview() }
+        let keyA = "__searchAgent_sessionA"
+        let keyB = "__searchAgent_sessionB"
+        let readA = try await run(web, PageScripts.read(key: keyA, snap: 1, most: 50, longest: 1000, text: false))
+        let readB = try await run(web, PageScripts.read(key: keyB, snap: 1, most: 50, longest: 1000, text: false))
+        let nodesA = readA["nodes"] as? [[String: Any]] ?? []
+        let nodesB = readB["nodes"] as? [[String: Any]] ?? []
+        let idxA = try XCTUnwrap(nodesA.firstIndex { $0["name"] as? String == "First" })
+        let idxB = try XCTUnwrap(nodesB.firstIndex { $0["name"] as? String == "Second" })
+        // A second read by B advances B's snap without invalidating A's snap 1.
+        _ = try await run(web, PageScripts.read(key: keyB, snap: 2, most: 50, longest: 1000, text: false))
+        let setA = try await run(web, PageScripts.touch(key: keyA, snap: 1, index: idxA, how: "set", text: "alpha", replace: true, strict: true))
+        let setB = try await run(web, PageScripts.touch(key: keyB, snap: 2, index: idxB, how: "set", text: "beta", replace: true, strict: true))
+        XCTAssertEqual(setA["verified"] as? Bool, true)
+        XCTAssertEqual(setB["verified"] as? Bool, true)
+        let values = try await web.evaluateJavaScript("[document.getElementById('a').value, document.getElementById('b').value]") as? [String]
+        XCTAssertEqual(values, ["alpha", "beta"])
+    }
+
+    func testMCPClientSetupHelpers() throws {
+        // Every CLI client exposes non-empty title, summary, and install command.
+        for client in AgentMCP.Client.allCases {
+            XCTAssertFalse(client.title.isEmpty)
+            XCTAssertFalse(client.summary.isEmpty)
+            XCTAssertFalse(client.detail.isEmpty)
+            XCTAssertTrue(client.detail.contains("--mcp"), client.title)
+        }
+        // Universal JSON snippet parses cleanly with command + ["--mcp"].
+        let jsonData = try XCTUnwrap(AgentMCP.mcpJSON.data(using: .utf8))
+        let parsed = try XCTUnwrap(try JSONSerialization.jsonObject(with: jsonData) as? [String: Any])
+        let servers = try XCTUnwrap(parsed["mcpServers"] as? [String: Any])
+        let entry = try XCTUnwrap(servers[AgentMCP.serverName] as? [String: Any])
+        XCTAssertEqual(entry["command"] as? String, AgentMCP.executable)
+        XCTAssertEqual(entry["args"] as? [String], ["--mcp"])
+        XCTAssertTrue(AgentMCP.stdioCommand.hasSuffix(" --mcp"))
+    }
+
 }

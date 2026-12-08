@@ -71,18 +71,27 @@ extension AgentControl {
     }
 
     /// Asked in the window, as a sheet you answer with a click; the agent
-    /// is told no, or the thing is done.
+    /// is told no, or the thing is done. Serialized across concurrent agents
+    /// so two sheets never collide on the same window.
     private func confirm(_ title: String, _ detail: String, _ yes: String, _ session: AgentSession,
                          _ answer: @escaping ([String: Any]) -> Void, then: @escaping () -> Void) {
-        let who = session.client
-        Ask.sure(title, detail: "\(who) asked for this. " + detail, confirm: yes, otherwise: {
-            answer(AgentRefusal(code: "declined", message: "The person said no",
-                                hint: "Don't do it another way unless they ask you to.").said)
-        }) { [weak self] in
-            guard let self, live(session) else {
+        let who = displayName(for: session)
+        enqueueConfirm { [weak self] done in
+            guard let self, self.live(session) else {
+                done()
                 return answer(AgentRefusal(code: "stopped", message: "Stopped in \(Store.name)").said)
             }
-            then()
+            Ask.sure(title, detail: "\(who) asked for this. " + detail, confirm: yes, otherwise: {
+                done()
+                answer(AgentRefusal(code: "declined", message: "The person said no",
+                                    hint: "Don't do it another way unless they ask you to.").said)
+            }) { [weak self] in
+                done()
+                guard let self, self.live(session) else {
+                    return answer(AgentRefusal(code: "stopped", message: "Stopped in \(Store.name)").said)
+                }
+                then()
+            }
         }
     }
 

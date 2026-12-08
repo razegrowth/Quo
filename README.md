@@ -114,13 +114,33 @@ On from the start, and your Arc spaces, pins, profiles and extensions come over 
 
 Off until you turn it on, in Settings › AI & Agents.
 
-- **Quo is its own MCP server.** Nothing to install. Hit Add to Claude Code, or:
+- **Quo is its own MCP server.** Nothing extra to install — works with any stdio MCP client (and multiple agents at once). Use one-click setup in Settings › AI & Agents, or register the binary directly:
 
   ```bash
-  claude mcp add quo -- /Applications/Quo.app/Contents/MacOS/Quo --mcp
+  # Claude Code
+  claude mcp add --scope user quo -- /Applications/Quo.app/Contents/MacOS/Quo --mcp
+
+  # Codex
+  codex mcp add quo -- /Applications/Quo.app/Contents/MacOS/Quo --mcp
+
+  # Antigravity
+  agy mcp add quo -- /Applications/Quo.app/Contents/MacOS/Quo --mcp
   ```
 
-- **Agents can do what you do.** With full control on, Claude Code, Codex or any MCP agent can work your tabs, spaces, windows, bookmarks, history, settings and every menu command, and use pages with your sign-ins.
+  Or in any MCP client's JSON config (Grok Build, Claude Desktop, Windsurf, Zed, VS Code, OpenCode, …):
+
+  ```json
+  {
+    "mcpServers": {
+      "quo": {
+        "command": "/Applications/Quo.app/Contents/MacOS/Quo",
+        "args": ["--mcp"]
+      }
+    }
+  }
+  ```
+
+- **Agents can do what you do.** With full control on, any connected MCP agent can work your tabs, spaces, windows, bookmarks, history, settings and every menu command, and use pages with your sign-ins.
 - **You stay in charge.** Each agent asks you in the window first, and Stop ends it. It never sees saved passwords, cards, one-time codes or private tabs.
 - **Claude and ChatGPT's extensions work.** Their agents can actually click, type and scroll in pages here.
 

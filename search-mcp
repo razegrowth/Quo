@@ -23,7 +23,7 @@ The tools follow ./bench-mcp's names and contract (ArcMod's computer-use
 tools): a handle names one thing and fails rather than finds a substitute;
 read_page gives roles, names, values and boxes; clicks are real mouse
 events; typing is checked against the field; wait_for waits on a named
-condition; one controller at a time.
+condition; multiple agents may connect concurrently.
 
     search-mcp --world NAME    a test world's Search (SEARCH_PROBE=NAME)
 """

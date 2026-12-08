@@ -2,6 +2,16 @@
 
 Newest first. Each version starts with its own heading, `## 0.1.0 · 20 November 2026`, and the paragraphs under it. The first paragraph of the newest is the line under the version in Settings › About and the release's notes on GitHub; all of them are in Settings › About › What's New, above Search's own.
 
+## 1.0.12 · 9 December 2026
+
+Multiple coding agents over MCP at once, one-click setup for Claude Code, Codex and Antigravity, and site icons that update when sites change them.
+
+Quo's MCP server now lets as many agents connect and work at the same time as you want, instead of turning the second one away. Each agent keeps its own tabs and element handles so they don't step on each other, and wears its own coloured cursor on the page. When two or more are connected, the pill at the top shows how many are active with a one-click Stop All button, and clicking it opens a list where you can stop any single agent on its own (or hover a tab's row and hit Stop for just the agent working there).
+
+Settings › AI & Agents › Connect an agent is no longer Claude Code only. Claude Code, Codex and Antigravity each have one-click Add and Copy, and there's a row for any other MCP client (Grok Build, Claude Desktop, Windsurf, Zed, VS Code, OpenCode and the rest) with Copy command, Copy JSON, and an expandable view of the exact command and config.
+
+When a site changes its icon, or adds a dark-mode icon beside the light one, Quo picks up the new one on the next load instead of wearing the old icon for a week.
+
 ## 1.0.11 · 3 December 2026
 
 Smoother with lots of tabs open, and Open Link in Private Tab.

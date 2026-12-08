@@ -1867,7 +1867,7 @@ private struct SideRow: View, Equatable {
             // pointer.
             .overlay(alignment: .trailing) {
                 if tab.agentWorking, !editing {
-                    if hovering { AgentRowStop().padding(.trailing, 4) }
+                    if hovering { AgentRowStop(tab: tab).padding(.trailing, 4) }
                     else { AgentWorkingDots().padding(.trailing, 10).transition(.opacity) }
                 }
             }

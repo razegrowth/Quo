@@ -20,26 +20,18 @@ struct AgentBar: View {
     @ObservedObject private var agents = AgentControl.shared
 
     var body: some View {
+        let waiting = agents.askingSessions
         Group {
             // Which window it asked in is the session's to say, once it has
-            // said hello: watched there, not here.
-            if let session = agents.session {
-                AgentSessionBar(session: session, browser: browser)
+            // said hello: watched there, not here. Queued questions show one
+            // at a time so each click unambiguously answers one agent.
+            if let session = waiting.first, session.browser === browser {
+                AgentQuestion(session: session, waiting: waiting.count)
+                    .id(session.id)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(Motion.settle, value: agents.session?.id)
-    }
-}
-
-private struct AgentSessionBar: View {
-    @ObservedObject var session: AgentSession
-    let browser: Browser
-
-    var body: some View {
-        if session.browser === browser, session.consent.state == .asking {
-            AgentQuestion(session: session)
-        }
+        .animation(Motion.settle, value: waiting.first?.id)
     }
 }
 
@@ -67,8 +59,20 @@ struct AgentMark: View {
 
 /// Stop, on the row of the tab an agent is working in, under the pointer.
 struct AgentRowStop: View {
+    let tab: Tab
+    @ObservedObject private var agents = AgentControl.shared
+
+    private var label: String {
+        let working = agents.allowedSessions.filter { $0.workingOn === tab }
+        guard working.count == 1, let only = working.first else {
+            return working.count > 1 ? "Stop the \(working.count) coding agents working on this tab. Their tabs stay where they are."
+                                     : "Stop the coding agent. Its tabs stay where they are."
+        }
+        return "Stop \(agents.displayName(for: only)). Its tabs stay where they are."
+    }
+
     var body: some View {
-        Button { AgentControl.shared.stopSession() } label: {
+        Button { AgentControl.shared.stopSession(for: tab) } label: {
             Text("Stop")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Palette.ink)
@@ -79,20 +83,35 @@ struct AgentRowStop: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(PressStyle())
-        .help("Stop the coding agent. Its tabs stay where they are.")
+        .help(label)
     }
 }
 
-/// File › Stop Agent: there while one is connected.
+/// File › Stop Agent: there while one or more agents are connected.
 struct StopAgentMenuItem: View {
     @ObservedObject private var agents = AgentControl.shared
 
     var body: some View {
-        Button(agents.shownIn == nil ? "Stop Agent" : "Stop \(agents.session?.client ?? "Agent")") {
-            AgentControl.shared.stopSession()
+        let allowed = agents.allowedSessions
+        if allowed.count > 1 {
+            Button("Stop All Agents (\(allowed.count))") {
+                AgentControl.shared.stopSession()
+            }
+            .shortcut("file.stopAgent")
+            Menu("Stop Agent") {
+                ForEach(allowed) { session in
+                    Button("Stop \(agents.displayName(for: session, among: allowed))") {
+                        AgentControl.shared.stopSession(session)
+                    }
+                }
+            }
+        } else {
+            Button(allowed.first.map { "Stop \($0.client)" } ?? "Stop Agent") {
+                AgentControl.shared.stopSession()
+            }
+            .shortcut("file.stopAgent")
+            .disabled(allowed.isEmpty)
         }
-        .shortcut("file.stopAgent")
-        .disabled(agents.shownIn == nil)
     }
 }
 
@@ -114,11 +133,23 @@ enum AgentWords {
     static func short(_ session: AgentSession) -> String {
         session.auto ? "\(session.client) · Allowed automatically" : line(session)
     }
+
+    /// Summary line when multiple agents are active in the same window.
+    @MainActor
+    static func multiLine(_ sessions: [AgentSession]) -> String {
+        if let admitted = sessions.last(where: \.justAdmitted) {
+            return "\(admitted.client) let in automatically · \(sessions.count) active"
+        }
+        let busy = sessions.filter(\.busy).count
+        if busy == 0 { return "\(sessions.count) agents, idle" }
+        return "\(sessions.count) agents using \(Store.name)"
+    }
 }
 
 /// "Claude Code wants to use Search", Allow or Don't Allow.
 private struct AgentQuestion: View {
     @ObservedObject var session: AgentSession
+    var waiting: Int = 1
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -128,10 +159,21 @@ private struct AgentQuestion: View {
                     .foregroundStyle(Palette.muted)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(AgentControl.fullOn ? "“\(session.client)” wants full control of \(Store.name)"
-                                             : "“\(session.client)” wants to use \(Store.name)")
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(Palette.ink)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(AgentControl.fullOn ? "“\(session.client)” wants full control of \(Store.name)"
+                                                 : "“\(session.client)” wants to use \(Store.name)")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Palette.ink)
+                        if waiting > 1 {
+                            Spacer(minLength: 4)
+                            Text("1 of \(waiting)")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Palette.muted)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Palette.ink.opacity(0.06), in: Capsule())
+                        }
+                    }
                     Text(detail)
                         .font(.system(size: 11.5))
                         .foregroundStyle(Palette.muted)

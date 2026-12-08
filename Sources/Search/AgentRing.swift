@@ -14,6 +14,23 @@ import SwiftUI
 // every other one. Stop is pressed by a click of yours like any button; the
 // agent's own clicks go into pages and never reach it.
 
+/// Distinct tints for concurrent agents' pointers and status dots.
+/// Index 0 matches the system accent so a single agent looks as it always has.
+enum AgentPalette {
+    static let colors: [Color] = [
+        Color.accentColor,
+        Color(red: 0.56, green: 0.45, blue: 1),
+        Color(red: 0.96, green: 0.42, blue: 0.58),
+        Color(red: 0.16, green: 0.72, blue: 0.68),
+        Color(red: 0.94, green: 0.62, blue: 0.22),
+        Color(red: 0.36, green: 0.56, blue: 0.96),
+    ]
+
+    static func color(at index: Int) -> Color {
+        colors[abs(index) % colors.count]
+    }
+}
+
 struct AgentRing: View {
     @ObservedObject var browser: Browser
     var corner: CGFloat = 0
@@ -38,14 +55,15 @@ struct AgentRing: View {
     }
 
     var body: some View {
+        let active = agents.allowedSessions(in: browser)
         ZStack {
-            if let session = agents.session, session.browser === browser {
-                AgentRingFace(session: session, frames: frames, corner: corner, onPillFrame: onPillFrame, pages: pages)
+            if !active.isEmpty {
+                AgentRingFace(sessions: active, frames: frames, corner: corner, onPillFrame: onPillFrame, pages: pages)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(Motion.settle, value: agents.session?.id)
-        .onChange(of: agents.session == nil) { _, gone in if gone { onPillFrame(.zero) } }
+        .animation(Motion.settle, value: active.map(\.id))
+        .onChange(of: active.isEmpty) { _, gone in if gone { onPillFrame(.zero) } }
     }
 }
 
@@ -60,51 +78,57 @@ final class AgentRingFrames: ObservableObject {
 }
 
 private struct AgentRingFace: View {
-    @ObservedObject var session: AgentSession
+    let sessions: [AgentSession]
     @ObservedObject var frames: AgentRingFrames
     let corner: CGFloat
     let onPillFrame: (CGRect) -> Void
     let pages: () -> [Tab.ID: CGRect]
     @ObservedObject private var agents = AgentControl.shared
 
-    private var on: Bool { session.consent.state == .allowed }
-
-    /// The pages on the stage the agent opened or has worked in.
-    private var ringed: [(key: Tab.ID, value: CGRect)] {
-        frames.pages.filter { session.rings($0.key) && $0.value.width > 0 && $0.value.height > 0 }
-            .sorted { $0.value.minX < $1.value.minX }
+    /// The pages on the stage any active agent opened or has worked in.
+    private var ringed: [(id: Tab.ID, rect: CGRect, busy: Bool)] {
+        frames.pages.compactMap { tabID, rect in
+            guard rect.width > 0, rect.height > 0 else { return nil }
+            let owners = sessions.filter { $0.rings(tabID) }
+            guard !owners.isEmpty else { return nil }
+            return (tabID, rect, owners.contains(where: \.busy))
+        }
+        .sorted { $0.rect.minX < $1.rect.minX }
     }
 
     var body: some View {
         ZStack(alignment: .top) {
-            if on {
-                // Round the agent's pages only, each on its own.
-                ForEach(ringed, id: \.key) { _, page in
-                    AgentGlow(corner: corner, busy: session.busy)
-                        .frame(width: page.width, height: page.height)
-                        .position(x: page.midX, y: page.midY)
-                        .transition(.opacity)
-                }
-                AgentPointerView(client: session.client, pointer: agents.pointer, pages: pages)
-                AgentPill(line: session.justAdmitted ? AgentWords.admitted(session) : AgentWords.line(session),
-                          auto: session.auto && !session.justAdmitted, busy: session.busy,
-                          help: AgentWords.short(session))
-                    .background {
-                        GeometryReader { box in
-                            Color.clear
-                                .onAppear { onPillFrame(box.frame(in: .named(AgentRing.space))) }
-                                .onChange(of: box.frame(in: .named(AgentRing.space))) { _, frame in onPillFrame(frame) }
-                                .onDisappear { onPillFrame(.zero) }
-                        }
-                    }
-                    .transition(.move(edge: .top).combined(with: .opacity))
+            // Round the agents' pages only, each on its own.
+            ForEach(ringed, id: \.id) { item in
+                AgentGlow(corner: corner, busy: item.busy)
+                    .frame(width: item.rect.width, height: item.rect.height)
+                    .position(x: item.rect.midX, y: item.rect.midY)
+                    .transition(.opacity)
             }
+            ForEach(sessions) { session in
+                AgentPointerView(session: session, label: agents.displayName(for: session, among: sessions), pages: pages)
+            }
+            Group {
+                if sessions.count == 1, let only = sessions.first {
+                    SingleAgentPill(session: only)
+                } else {
+                    MultiAgentPill(sessions: sessions)
+                }
+            }
+            .background {
+                GeometryReader { box in
+                    Color.clear
+                        .onAppear { onPillFrame(box.frame(in: .named(AgentRing.space))) }
+                        .onChange(of: box.frame(in: .named(AgentRing.space))) { _, frame in onPillFrame(frame) }
+                        .onDisappear { onPillFrame(.zero) }
+                }
+            }
+            .transition(.move(edge: .top).combined(with: .opacity))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .coordinateSpace(.named(AgentRing.space))
-        .animation(Motion.settle, value: on)
-        .animation(Motion.quick, value: ringed.map(\.key))
-        .animation(.easeInOut(duration: 0.6), value: session.busy)
+        .animation(Motion.quick, value: ringed.map(\.id))
+        .animation(.easeInOut(duration: 0.6), value: sessions.map(\.busy))
     }
 }
 
@@ -250,12 +274,186 @@ final class AgentGlowView: NSView {
     }
 }
 
+/// Observes one session so the single-agent pill stays identical to before.
+private struct SingleAgentPill: View {
+    @ObservedObject var session: AgentSession
+
+    var body: some View {
+        AgentPill(line: session.justAdmitted ? AgentWords.admitted(session) : AgentWords.line(session),
+                  auto: session.auto && !session.justAdmitted, busy: session.busy,
+                  help: AgentWords.short(session)) {
+            AgentControl.shared.stopSession(session)
+        }
+    }
+}
+
+/// Compact pill when 2+ agents are active: shows coloured dots, a summary
+/// count, an expandable popover to inspect or stop individual agents, and a
+/// one-click Stop All button.
+private struct MultiAgentPill: View {
+    let sessions: [AgentSession]
+    @State private var expanded = false
+    @State private var hoveringSummary = false
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 6) {
+                    HStack(spacing: -3) {
+                        ForEach(sessions.prefix(4)) { session in
+                            Circle()
+                                .fill(AgentPalette.color(at: session.tintIndex).opacity(session.busy ? 1 : 0.45))
+                                .frame(width: 7, height: 7)
+                                .overlay(Circle().strokeBorder(NoticeCard.ground(scheme), lineWidth: 1))
+                        }
+                    }
+                    Text(AgentWords.multiLine(sessions))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Palette.ink)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Palette.muted)
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
+                        .animation(Motion.quick, value: expanded)
+                }
+                .padding(.vertical, 3)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveringSummary = $0 }
+            .opacity(hoveringSummary ? 0.8 : 1)
+            .help("Show all \(sessions.count) connected agents")
+            .popover(isPresented: $expanded, arrowEdge: .bottom) {
+                MultiAgentPopover(sessions: sessions)
+            }
+            AgentPillStop(title: "Stop All", help: "Disconnect all \(sessions.count) agents. Their tabs stay where they are.") {
+                expanded = false
+                AgentControl.shared.stopSession()
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .padding(.vertical, 4)
+        .background(NoticeCard.ground(scheme), in: Capsule())
+        .overlay(Capsule().strokeBorder(Palette.ink.opacity(scheme == .dark ? 0.16 : 0.1), lineWidth: 1))
+        .compositingGroup()
+        .shadow(color: .black.opacity(scheme == .dark ? 0.4 : 0.14), radius: 14, y: 4)
+        .fixedSize()
+        .padding(.top, 8)
+        .accessibilityElement(children: .contain)
+        .onChange(of: sessions.count) { _, count in if count <= 1 { expanded = false } }
+    }
+}
+
+private struct MultiAgentPopover: View {
+    let sessions: [AgentSession]
+    @ObservedObject private var agents = AgentControl.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Connected Agents")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Palette.muted)
+                Spacer()
+                Text("\(sessions.count)")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Palette.muted)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
+
+            Divider()
+
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(sessions) { session in
+                        MultiAgentRow(session: session, name: agents.displayName(for: session, among: sessions))
+                    }
+                }
+                .padding(6)
+            }
+            .frame(maxHeight: 260)
+
+            Divider()
+
+            Button {
+                AgentControl.shared.stopSession()
+            } label: {
+                Text("Stop All Agents")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Palette.ink)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+        }
+        .frame(width: 268)
+    }
+}
+
+private struct MultiAgentRow: View {
+    @ObservedObject var session: AgentSession
+    let name: String
+    @State private var hovering = false
+
+    private var subtitle: String {
+        var parts = [session.busy ? "Working" : "Idle"]
+        if session.own.count > 0 {
+            parts.append(session.own.count == 1 ? "1 tab" : "\(session.own.count) tabs")
+        }
+        if session.auto { parts.append("Auto") }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(AgentPalette.color(at: session.tintIndex).opacity(session.busy ? 1 : 0.4))
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Palette.ink)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Palette.muted)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Button { AgentControl.shared.stopSession(session) } label: {
+                Text("Stop")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Palette.ink)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(Palette.ink.opacity(hovering ? 0.12 : 0.07), in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(PressStyle())
+            .help("Stop \(name). Its tabs stay where they are.")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.ink.opacity(hovering ? 0.04 : 0)))
+        .onHover { hovering = $0 }
+    }
+}
+
 /// What is using Quo, and Stop, in a small pill under the ring's top edge.
 private struct AgentPill: View {
     let line: String
     let auto: Bool
     let busy: Bool
     let help: String
+    var onStop: () -> Void = { AgentControl.shared.stopSession() }
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -270,7 +468,7 @@ private struct AgentPill: View {
                     .foregroundStyle(Palette.muted)
                     .lineLimit(1)
             }
-            AgentPillStop()
+            AgentPillStop(action: onStop)
         }
         .padding(.leading, 14)
         .padding(.trailing, 4)
@@ -287,11 +485,14 @@ private struct AgentPill: View {
 }
 
 private struct AgentPillStop: View {
+    var title = "Stop"
+    var help = "Disconnect it. Its tabs stay where they are."
+    var action: () -> Void = { AgentControl.shared.stopSession() }
     @State private var hovering = false
 
     var body: some View {
-        Button { AgentControl.shared.stopSession() } label: {
-            Text("Stop")
+        Button { action() } label: {
+            Text(title)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Palette.ground)
                 .padding(.horizontal, 11)
@@ -303,7 +504,7 @@ private struct AgentPillStop: View {
         .buttonStyle(PressStyle())
         .onHover { hovering = $0 }
         .animation(Motion.quick, value: hovering)
-        .help("Disconnect it. Its tabs stay where they are.")
+        .help(help)
     }
 }
 
@@ -315,8 +516,8 @@ private struct AgentPillStop: View {
 /// brings it back where it was. With Reduce Motion it appears where it
 /// clicks, without travelling.
 private struct AgentPointerView: View {
-    let client: String
-    let pointer: AgentControl.AgentPointer?
+    @ObservedObject var session: AgentSession
+    let label: String
     let pages: () -> [Tab.ID: CGRect]
 
     @State private var spot: CGPoint?
@@ -339,14 +540,14 @@ private struct AgentPointerView: View {
                 HStack(alignment: .top, spacing: 2) {
                     Image(nsImage: NSCursor.arrow.image)
                         .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                    Text(client)
+                    Text(label)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .fixedSize()
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2.5)
-                        .background(Color.accentColor, in: Capsule())
+                        .background(AgentPalette.color(at: session.tintIndex), in: Capsule())
                         .padding(.top, 14)
                 }
                 // The arrow's tip is the image's hot spot.
@@ -357,8 +558,8 @@ private struct AgentPointerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
-        .onChange(of: pointer) { _, pointer in land(pointer) }
-        .onAppear { land(pointer) }
+        .onChange(of: session.pointer) { _, pointer in land(pointer) }
+        .onAppear { land(session.pointer) }
     }
 
     private func land(_ pointer: AgentControl.AgentPointer?) {

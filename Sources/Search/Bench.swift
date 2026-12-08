@@ -695,7 +695,7 @@ final class Bench {
                 case "always": agents.toggleAlways(event: made)
                 default: agents.answer(allow: which == "allow", event: made)
                 }
-            case "stop": agents.stopSession()
+            case "stop": agents.stopSession(matching: request["client"] as? String ?? request["id"] as? String)
             // The switch in Settings turned off, as its click would.
             case "off": browser.prefs.agents = false
             default: break

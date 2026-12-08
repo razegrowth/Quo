@@ -2,9 +2,11 @@ import AppKit
 import Darwin
 import Foundation
 
-// Quo's own MCP server: the app's binary started with --mcp, by an agent,
-// as a stdio server. It is no second program to install, sign or keep in
-// step: `claude mcp add quo -- /Applications/Quo.app/Contents/MacOS/Quo --mcp`.
+// Quo's own MCP server: the app's binary started with --mcp, by any MCP
+// client, as a stdio server. It is no second program to install, sign or
+// keep in step — e.g. `claude mcp add quo -- /Applications/Quo.app/Contents/MacOS/Quo --mcp`,
+// `codex mcp add quo -- /Applications/Quo.app/Contents/MacOS/Quo --mcp`, or
+// any client configured with `/Applications/Quo.app/Contents/MacOS/Quo --mcp`.
 //
 // Started that way the app opens no window and has no Dock icon: before
 // SwiftUI starts anything (Entry), it reads one JSON-RPC message a line on
@@ -29,19 +31,96 @@ enum AgentMCP {
     static var executable: String { Bundle.main.executablePath ?? "/Applications/\(Store.name).app/Contents/MacOS/\(Store.name)" }
     /// The path as a shell takes it.
     static var quotedPath: String { "'" + executable.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-    static var addCommand: String { "claude mcp add --scope user \(serverName) -- \(quotedPath) --mcp" }
+    /// Universal stdio launch command for any MCP client.
+    static var stdioCommand: String { "\(quotedPath) --mcp" }
+    /// Standard `mcpServers` JSON snippet (Cursor, Claude Desktop, Windsurf, VS Code, Zed, etc.).
+    static var mcpJSON: String {
+        let config: [String: Any] = [
+            "mcpServers": [
+                serverName: [
+                    "command": executable,
+                    "args": ["--mcp"],
+                ] as [String: Any],
+            ],
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: config, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else {
+            return "{}"
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
 
-    /// Settings' "Add to Claude Code": `claude mcp add`, run as your shell
-    /// runs it (a login shell, for the PATH that finds `claude`). Anything it
-    /// had under the same name is replaced.
-    static func addToClaudeCode(_ done: @escaping @MainActor (String) -> Void) {
-        let name = serverName, path = quotedPath
+    /// Top-tier MCP clients with one-click CLI setup in Settings › AI & Agents.
+    enum Client: String, CaseIterable, Identifiable {
+        case claudeCode
+        case codex
+        case antigravity
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .claudeCode: return "Claude Code"
+            case .codex: return "Codex"
+            case .antigravity: return "Antigravity"
+            }
+        }
+
+        var symbol: String { "terminal" }
+
+        /// Short human-readable subtitle shown under the client's name.
+        var summary: String {
+            switch self {
+            case .claudeCode: return "Adds via claude mcp add"
+            case .codex: return "Adds via codex mcp add"
+            case .antigravity: return "Adds via agy mcp add"
+            }
+        }
+
+        /// The exact command shown on inspect and copied.
+        @MainActor var detail: String {
+            switch self {
+            case .claudeCode: return "claude mcp add --scope user \(AgentMCP.serverName) -- \(AgentMCP.quotedPath) --mcp"
+            case .codex: return "codex mcp add \(AgentMCP.serverName) -- \(AgentMCP.quotedPath) --mcp"
+            case .antigravity: return "agy mcp add \(AgentMCP.serverName) -- \(AgentMCP.quotedPath) --mcp"
+            }
+        }
+
+        fileprivate var cliBinary: String {
+            switch self {
+            case .claudeCode: return "claude"
+            case .codex: return "codex"
+            case .antigravity: return "agy"
+            }
+        }
+
+        @MainActor fileprivate var shellInstall: String {
+            let name = AgentMCP.serverName, path = AgentMCP.quotedPath
+            switch self {
+            case .claudeCode:
+                return "command -v claude >/dev/null 2>&1 || exit 127; "
+                    + "claude mcp remove --scope user \(name) >/dev/null 2>&1; "
+                    + "claude mcp add --scope user \(name) -- \(path) --mcp"
+            case .codex:
+                return "command -v codex >/dev/null 2>&1 || exit 127; "
+                    + "codex mcp remove \(name) >/dev/null 2>&1; "
+                    + "codex mcp add \(name) -- \(path) --mcp"
+            case .antigravity:
+                return "command -v agy >/dev/null 2>&1 || exit 127; "
+                    + "agy mcp add \(name) -- \(path) --mcp"
+            }
+        }
+    }
+
+    static var addCommand: String { Client.claudeCode.detail }
+
+    /// One-click setup for a supported MCP CLI client, run off the main thread.
+    static func add(_ client: Client, _ done: @escaping @MainActor (String) -> Void) {
+        let name = serverName, title = client.title
+        let script = client.shellInstall, binary = client.cliBinary
         DispatchQueue.global(qos: .userInitiated).async {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/zsh")
-            process.arguments = ["-lc", "command -v claude >/dev/null 2>&1 || exit 127; "
-                + "claude mcp remove --scope user \(name) >/dev/null 2>&1; "
-                + "claude mcp add --scope user \(name) -- \(path) --mcp"]
+            process.arguments = ["-lc", script]
             let pipe = Pipe()
             process.standardOutput = pipe
             process.standardError = pipe
@@ -51,17 +130,21 @@ enum AgentMCP {
                 let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                 process.waitUntilExit()
                 switch process.terminationStatus {
-                case 0: said = "Added to Claude Code as “\(name)”. A new Claude Code session can use it."
-                case 127: said = "Claude Code's claude command wasn't found. Copy the command instead."
+                case 0: said = "Added to \(title) as “\(name)”. A new session can use it."
+                case 127: said = "\(title)'s \(binary) command wasn't found. Copy the command instead."
                 default:
                     let last = out.split(separator: "\n").last.map(String.init) ?? ""
-                    said = last.isEmpty ? "Claude Code couldn't add it. Copy the command instead." : "Claude Code said: \(last)"
+                    said = last.isEmpty ? "\(title) couldn't add it. Copy the command instead." : "\(title) said: \(last)"
                 }
             } catch {
                 said = error.localizedDescription
             }
             DispatchQueue.main.async { done(said) }
         }
+    }
+
+    static func addToClaudeCode(_ done: @escaping @MainActor (String) -> Void) {
+        add(.claudeCode, done)
     }
 
     /// The app started with --mcp: a stdio MCP server, and nothing else.
@@ -233,9 +316,16 @@ final class MCPServer {
     /// How long a call waits for the person to answer the question in the window.
     static let asking: TimeInterval = 120
 
-    /// How a client's own name is shown in the question.
-    private static let known = ["claude-code": "Claude Code", "codex": "Codex", "codex-mcp-client": "Codex",
-                                "cursor": "Cursor", "cursor-vscode": "Cursor", "gemini-cli": "Gemini CLI"]
+    /// How a client's own name is shown in the question, pill and pointer.
+    private static let known = [
+        "claude-code": "Claude Code", "claude-desktop": "Claude Desktop", "claude-ai": "Claude",
+        "codex": "Codex", "codex-mcp-client": "Codex",
+        "antigravity": "Antigravity", "agy": "Antigravity", "gemini-cli": "Gemini CLI",
+        "grok-build": "Grok Build", "cursor": "Grok Build", "cursor-vscode": "Grok Build",
+        "windsurf": "Windsurf", "zed": "Zed", "opencode": "OpenCode",
+        "t3-code": "T3 Code", "cline": "Cline", "roo-code": "Roo Code", "amp": "Amp",
+        "vscode": "VS Code", "visual-studio-code": "VS Code",
+    ]
 
     func close() {
         if let line { _ = try? line.send(["do": "bye"]) }

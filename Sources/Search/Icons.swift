@@ -432,14 +432,18 @@ final class Favicons {
 
         let page = Favicons.page(url)
         let dark = Favicons.dark
-        // Fresh and right for this look: nothing to do.
+        // Fresh and right for this look: worn at once. The page is still
+        // asked which icon it declares, since a site can change its icon
+        // within the days one is kept, a dark-look icon added beside a
+        // light one, say. Only a different first choice is fetched.
+        var wearing: String?
         if !changed, let kept = (tab.shy ? shyPages[site]?[page] : nil) ?? pages[site]?[page], kept.seen > 0,
            let ident = dark ? kept.dark : kept.light, Favicons.fresh(ident), let known = known(ident) {
             tab.icon = known
-            return
+            wearing = ident
         }
         let busyKey = site + page
-        guard !busy.contains(busyKey), changed || !missing.contains(busyKey) else { return }
+        guard !busy.contains(busyKey), changed || wearing != nil || !missing.contains(busyKey) else { return }
         busy.insert(busyKey)
 
         let shy = tab.shy
@@ -456,9 +460,26 @@ final class Favicons {
                 // A failed probe can still fall back to the requested site's favicon.ico.
                 let declared = (result?["icons"] as? [[String: String]]) ?? []
                 let candidates = Favicons.rank(declared, page: url, dark: dark)
+                if let wearing, error != nil || !self.declaresOther(than: wearing, in: candidates, dark: dark) {
+                    self.busy.remove(busyKey)
+                    return
+                }
                 Task { await self.download(candidates, site: site, page: page, dark: dark, shy: shy) }
             }
         }
+    }
+
+    /// Whether the page's first choice of icon, of those that can still be
+    /// asked for, is another file than the one it wears. An icon the page
+    /// doesn't declare at all (its /favicon.ico, last in the list) is only
+    /// replaced when the page now declares one.
+    private func declaresOther(than wearing: String, in candidates: [URL], dark: Bool) -> Bool {
+        let first = candidates.first { candidate in
+            !failed.contains(candidate) && !(unreachable[candidate].map { $0 > Date() } ?? false)
+        }
+        guard let first else { return false }
+        let idents = [Favicons.ident(first), Favicons.ident(first.absoluteString + (dark ? " dark" : " light"))]
+        return !idents.contains(wearing)
     }
 
     private enum Scheme { case any, light, dark }
