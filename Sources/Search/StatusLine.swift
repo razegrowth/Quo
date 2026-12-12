@@ -52,9 +52,9 @@ final class HoveredLink: NSObject, WKScriptMessageHandler {
             return '';
         }
 
-        addEventListener('mouseover', event => report(linkIn(event.composedPath())), { passive: true, capture: true });
+        addEventListener('mouseover', event => { if (event.isTrusted) report(linkIn(event.composedPath())); }, { passive: true, capture: true });
         // Leaving the frame altogether: there is no next element to enter.
-        addEventListener('mouseout', event => { if (!event.relatedTarget) report(''); }, { passive: true, capture: true });
+        addEventListener('mouseout', event => { if (event.isTrusted && !event.relatedTarget) report(''); }, { passive: true, capture: true });
         addEventListener('pagehide', () => report(''));
     })();
     """

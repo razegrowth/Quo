@@ -6558,6 +6558,24 @@ final class Browser: NSObject, ObservableObject {
         return buckets
     }
 
+    struct GroupRow {
+        let group: TabGroup
+        let depth: Int
+        let members: [Tab]
+    }
+
+    /// Bucket once per layout pass. Never cache membership across a drag,
+    /// a fold, or a change of the active half of a split.
+    var shownGroupRows: [GroupRow] {
+        guard !tabGroups.isEmpty else { return [] }
+        let buckets = grouping(tabs)
+        let off = pairedOff
+        return shownGroups.map { group, depth in
+            GroupRow(group: group, depth: depth,
+                     members: visible(group, among: buckets[group.id] ?? [], off: off))
+        }
+    }
+
     /// A folded group shows its name alone — and the tab you are on, if it
     /// is in there, so the page on screen always has its place in the row.
     func visibleTabs(in group: TabGroup) -> [Tab] {
@@ -6752,6 +6770,8 @@ final class Browser: NSObject, ObservableObject {
     func switchTabs(backwards: Bool) {
         guard let activeID else { return }
         tabSwitcher.partners = switcherPartners
+        // Further presses walk the same cards until Control is released.
+        if tabSwitcher.active { return tabSwitcher.walk(backwards: backwards) }
         tabSwitcher.step(row: switcherRow, current: activeSplit?.left ?? activeID,
                          backwards: backwards, moons: LittleWindow.stacked, behindFirst: prefs.switcherBehindFirst)
     }
@@ -8184,7 +8204,8 @@ final class Browser: NSObject, ObservableObject {
             : nil
         if siteOffer != site { siteOffer = site }
 
-        (offers, ending) = placeOffers(for: typed)
+        var ranked: [Suggestion]
+        (ranked, ending) = placeOffers(for: typed)
         // ⌘T's field, as Arc's: the open tabs that answer to what is typed
         // first, to switch to with ↓ and Return, and the menus' commands and
         // Settings' pages under the rest even with Address bar commands off.
@@ -8197,10 +8218,10 @@ final class Browser: NSObject, ObservableObject {
             // Then the pages open on your other devices that answer to it.
             let elsewhere = elsewhereOffers(matching: typed)
             let shown = Set((open + elsewhere).map(\.url))
-            offers = open + elsewhere + offers.filter { $0.tab != nil || !shown.contains($0.url) }
-            if !prefs.commandBar, !offers.isEmpty {
+            ranked = open + elsewhere + ranked.filter { $0.tab != nil || !shown.contains($0.url) }
+            if !prefs.commandBar, !ranked.isEmpty {
                 let near = AddressCommand.near(typed, in: self).map { [Suggestion.command($0)] } ?? []
-                offers += near + AddressCommand.listed(typed, in: self).map(Suggestion.command)
+                ranked += near + AddressCommand.listed(typed, in: self).map(Suggestion.command)
             }
         }
         // The empty page of a pair is there to bring a page in, and its list
@@ -8216,11 +8237,12 @@ final class Browser: NSObject, ObservableObject {
             // A page offered as open isn't offered again as a place to load,
             // which looks the same and would open it a second time.
             let shown = Set(open.map(\.url))
-            offers = open + offers.filter { $0.tab != nil || !shown.contains($0.url) }
+            ranked = open + ranked.filter { $0.tab != nil || !shown.contains($0.url) }
         }
         // A row that was picked stops being the right row the moment the
-        // question changes.
+        // question changes. Publish only the final ranking.
         picked = nil
+        offers = ranked
         askEngine()
     }
 
@@ -8499,25 +8521,29 @@ final class Browser: NSObject, ObservableObject {
     /// field raised from another app (Launcher.swift) is pressed over none.
     func openPages(matching typed: String, front: Bool = false) -> [Suggestion] {
         let needle = typed.trimmingCharacters(in: .whitespaces).lowercased()
-        return tabs
-            .filter { (front || $0.id != activeID) && !$0.isBlank }
-            .filter { tab in
-                guard !needle.isEmpty else { return true }
-                let address = tab.address.map { Address.pretty($0) } ?? ""
-                return tab.label.lowercased().contains(needle) || address.contains(needle)
-            }
-            .sorted { $0.touched > $1.touched }
-            .prefix(needle.isEmpty ? 6 : 3)
-            .compactMap { tab in
-                guard let url = tab.address else { return nil }
-                return Suggestion(
-                    key: tab.label,
-                    title: Address.pretty(url),
-                    url: url,
-                    kind: .open,
-                    tab: tab.id
-                )
-            }
+        let limit = needle.isEmpty ? 6 : 3
+        var best: [Tab] = []
+        for tab in tabs {
+            // Preserve row order on ties, as a stable sort does. Once full,
+            // don't format or search an address too old to make the list.
+            if best.count == limit, let last = best.last, tab.touched <= last.touched { continue }
+            guard (front || tab.id != activeID) && !tab.isBlank else { continue }
+            guard needle.isEmpty || tab.label.lowercased().contains(needle)
+                || tab.address.map({ Address.pretty($0).contains(needle) }) == true else { continue }
+            let at = best.firstIndex { $0.touched < tab.touched } ?? best.endIndex
+            best.insert(tab, at: at)
+            if best.count > limit { best.removeLast() }
+        }
+        return best.compactMap { tab in
+            guard let url = tab.address else { return nil }
+            return Suggestion(
+                key: tab.label,
+                title: Address.pretty(url),
+                url: url,
+                kind: .open,
+                tab: tab.id
+            )
+        }
     }
 
     /// A row clicked in the list, taken directly rather than through the

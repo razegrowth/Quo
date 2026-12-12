@@ -74,7 +74,8 @@ private struct PageText: Sendable {
     let searchable: String
     let host: String
     let homepage: Bool
-    let findable: String
+    var findable: String
+    let scheme: String
     /// Prefixes its visits count for: host, host/team, host/team/api.
     let trail: [String]
     var weight = 0.0
@@ -122,6 +123,7 @@ final class History: ObservableObject {
         didSet {
             revision &+= 1
             recentCache = nil
+            sitesCache = nil
             guard !publishingLoad else { return }
             objectWillChange.send()
             noteRecent()
@@ -258,6 +260,7 @@ final class History: ObservableObject {
             host: bareHost,
             homepage: path.isEmpty || path == "/",
             findable: title.lowercased() + " " + searchable,
+            scheme: url.scheme?.lowercased() ?? "",
             trail: trail(of: searchable)
         )
     }
@@ -388,6 +391,11 @@ final class History: ObservableObject {
         kept.formUnion(best.map(\.key))
         let dropped = Set(visits.keys).subtracting(kept)
         visits = visits.filter { kept.contains($0.key) }
+        removeTexts(dropped)
+    }
+
+    private func removeTexts(_ dropped: Set<String>) {
+        if dropped.count == 1, let key = dropped.first { return forgetText(for: key) }
         for key in dropped {
             if let old = pageText.removeValue(forKey: key) { credit(old, by: -old.weight) }
         }
@@ -441,7 +449,12 @@ final class History: ObservableObject {
                 ? Trace(key: key, address: trace.address, title: title, url: trace.url, last: trace.last, count: trace.count)
                 : trace
         }
-        remember(seen)
+        // The address, its prefixes and the visit weight didn't change.
+        if let address = pageText[key]?.searchable {
+            pageText[key]?.findable = title.lowercased() + " " + address
+        } else {
+            remember(seen)
+        }
         // Only the title a page lands with is written at once. One that keeps
         // changing after it — an inbox counting its mail — would rewrite the
         // whole file each time, so it waits for the next visit's write, or
@@ -542,30 +555,68 @@ final class History: ObservableObject {
         }
     }
 
+    // A redraw usually asks for the same eight tiles. Keep just the last
+    // request, invalidated by every change to visits, including sync and clear.
+    private var sitesCache: (limit: Int, hiding: Set<String>, at: Date, sites: [Site])?
+
     /// The sites visited most, often and lately, one tile each: every page
     /// of a site counts towards it, as `frecency` weighs them, a month-old
     /// visit about a third of a fresh one. Web sites only.
     /// `hiding`: sites taken out of the new tab's list, by host (without
     /// www.), and the next ones come up in their place.
     func mostVisited(limit: Int = 8, hiding: Set<String> = [], now: Date = Date()) -> [Site] {
-        var scores: [String: (score: Double, scheme: String)] = [:]
-        var named: [String: (score: Double, title: String)] = [:]
-        for visit in visits.values {
-            guard let url = URL(string: visit.url), let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
-                  var host = url.host()?.lowercased(), !host.isEmpty, host != "localhost", !host.hasPrefix("127.") else { continue }
-            if host.hasPrefix("www.") { host = String(host.dropFirst(4)) }
-            if hiding.contains(host) { continue }
-            let score = History.score(visit, now: now)
-            let had = scores[host]
-            // https if any page of it was: the front page is opened that way.
-            scores[host] = ((had?.score ?? 0) + score, had?.scheme == "https" ? "https" : scheme)
-            if !visit.title.isEmpty, score > (named[host]?.score ?? -1) { named[host] = (score, visit.title) }
-        }
-        return scores.sorted { $0.value.score == $1.value.score ? $0.key < $1.key : $0.value.score > $1.value.score }
-            .prefix(limit)
-            .compactMap { host, value in
-                URL(string: "\(value.scheme)://\(host)/").map { Site(host: host, url: $0, title: named[host]?.title ?? "") }
+        guard limit > 0 else { return [] }
+        if let cache = sitesCache, cache.limit == limit, cache.hiding == hiding,
+           now >= cache.at, now.timeIntervalSince(cache.at) < 60 { return cache.sites }
+        struct Rank {
+            var score = 0.0
+            var secure = false
+            var titleScore = -1.0
+            var title = ""
+
+            mutating func add(_ value: Double, https: Bool, title: String) {
+                score += value
+                secure = secure || https
+                if !title.isEmpty, value > titleScore {
+                    titleScore = value
+                    self.title = title
+                }
             }
+        }
+        var scores: [String: Rank] = [:]
+        var cacheable = true
+        for visit in visits.values {
+            guard let text = pageText[visit.key], text.scheme == "https" || text.scheme == "http" else { continue }
+            let host = text.host, scheme = text.scheme
+            guard !host.isEmpty, host != "localhost", !host.hasPrefix("127."), !hiding.contains(host) else { continue }
+            // Past scores all decay by the same factor. A visit from a
+            // device whose clock is ahead has not started decaying yet.
+            if visit.last > now { cacheable = false }
+            let score = History.score(visit, now: now)
+            scores[host, default: Rank()].add(score, https: scheme == "https", title: visit.title)
+        }
+        // The card needs eight hosts. Keep the winners in order without
+        // sorting a whole profile on the main thread.
+        typealias Entry = (key: String, value: Rank)
+        func ahead(_ a: Entry, _ b: Entry) -> Bool {
+            a.value.score == b.value.score ? a.key < b.key : a.value.score > b.value.score
+        }
+        var best: [Entry] = []
+        if limit <= 16 {
+            for entry in scores {
+                if best.count == limit, !ahead(entry, best[limit - 1]) { continue }
+                best.insert(entry, at: best.firstIndex { ahead(entry, $0) } ?? best.count)
+                if best.count > limit { best.removeLast() }
+            }
+        } else {
+            best = Array(scores.sorted(by: ahead).prefix(limit))
+        }
+        let sites: [Site] = best.compactMap { host, rank in
+            let scheme = rank.secure ? "https" : "http"
+            return URL(string: "\(scheme)://\(host)/").map { Site(host: host, url: $0, title: rank.title) }
+        }
+        sitesCache = cacheable ? (limit, hiding, now, sites) : nil
+        return sites
     }
 
     /// The last eight places, newest first; worked out again only once the
@@ -646,7 +697,9 @@ final class History: ObservableObject {
         }
 
         // Room left: a typo (#762), fit 1. Slowest, so only then, from three letters.
-        guard best.count < limit, needle.count >= 3 else { return best.map(\.0) }
+        // No word shorter than four bytes admits a typo (Fuzzy.nearly).
+        guard best.count < limit, needle.count >= 3, words.contains(where: { $0.count >= 4 })
+        else { return best.map(\.0) }
         for (key, text) in pageText {
             guard Fuzzy.match(words, in: text.findable) == 0, let visit = visits[key] else { continue }
             visited(visit, text, 1)
@@ -672,7 +725,7 @@ final class History: ObservableObject {
         var address = address, findable = findable
         if let named = address.withUTF8({ text -> Double? in
             if text.starts(with: needle) { return 4 }
-            let end = text.firstIndex { [UInt8(ascii: "/"), UInt8(ascii: "?"), UInt8(ascii: "#")].contains($0) } ?? text.endIndex
+            let end = text.firstIndex { $0 == UInt8(ascii: "/") || $0 == UInt8(ascii: "?") || $0 == UInt8(ascii: "#") } ?? text.endIndex
             return Fuzzy.startsWord(needle, in: UnsafeBufferPointer(rebasing: text[..<end])) ? 3 : nil
         }) {
             return named
@@ -994,7 +1047,7 @@ extension History {
         }
         guard !gone.isEmpty else { return 0 }
         visits = visits.filter { !gone.contains($0.key) }
-        for key in gone { forgetText(for: key) }
+        removeTexts(gone)
         save()
         return gone.count
     }

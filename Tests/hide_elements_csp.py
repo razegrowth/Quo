@@ -56,7 +56,8 @@ def main():
         for path in ["/plain", "/strict"]:
             tab = sv.cmd({"do": "open", "url": base + path})["id"]
             sv.cmd({"do": "wait", "id": tab}); sv.cmd({"do": "select", "id": tab}); time.sleep(0.8)
-            sv.cmd({"do": "eval", "id": tab, "js": "window.__officeVeil.on(); 'on'", "world": "search"})
+            sv.cmd({"do": "ui", "hiding": True})
+            time.sleep(0.3)
             sv.cmd({"do": "eval", "id": tab, "js": PICK})
             time.sleep(1.5)
             t.ok(f"{path}: the element picked is hidden", sv.ev(tab, SHOWN) == "none", sv.ev(tab, SHOWN))

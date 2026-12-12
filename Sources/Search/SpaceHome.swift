@@ -153,7 +153,8 @@ struct SpaceHomeBelow: View {
     }
 
     var body: some View {
-        let sites = self.sites, closed = self.closed, meeting = self.meeting, showsSites = self.showsSites
+        let showsSites = self.showsSites, closed = self.closed, meeting = self.meeting
+        let sites = showsSites ? self.sites : []
         let right = meeting != nil || !closed.isEmpty
         let half = (width - 16) / 2
         Group {

@@ -253,20 +253,20 @@ final class AgentGlowView: NSView {
         CATransaction.commit()
     }
 
-    /// Round it goes, faster while the agent works; still with Reduce Motion.
+    /// Keep the border visible but still while idle or with Reduce Motion.
     private func turn() {
         line.opacity = busy ? 1 : 0.6
         glow.opacity = busy ? 0.55 : 0.28
         for gradient in [line, glow] {
             gradient.removeAnimation(forKey: "turn")
-            guard !Motion.reduced else { continue }
+            guard busy, !Motion.reduced else { continue }
             let steps = 48
             let spin = CAKeyframeAnimation(keyPath: "endPoint")
             spin.values = (0...steps).map { step -> NSValue in
                 let angle = Double(step) / Double(steps) * 2 * .pi - .pi / 2
                 return NSValue(point: NSPoint(x: 0.5 + 0.5 * cos(angle), y: 0.5 + 0.5 * sin(angle)))
             }
-            spin.duration = busy ? 4 : 9
+            spin.duration = 4
             spin.repeatCount = .infinity
             spin.calculationMode = .linear
             gradient.add(spin, forKey: "turn")

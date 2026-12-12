@@ -598,20 +598,15 @@ struct SideBar: View {
         let ungrouped = displayed.filter { $0.pin == nil && (!prefs.usesTabGroups || browser.group(of: $0) == nil) }.count
         let listBlock = listedHeight(listed)
             + (showsLine(kept: keptCount, listed: listed, loose: ungrouped) ? KeepLine.height + SideBar.gap : 0)
-        let grouped = prefs.usesTabGroups ? browser.shownGroups.map { browser.visibleTabs(in: $0.group) } : []
-        let rows = prefs.usesTabGroups
-            ? displayed.filter { $0.pin == nil && browser.group(of: $0) == nil } + grouped.flatMap { $0 }
-            : displayed.filter { $0.pin == nil }
-        // A split is a line for each page (see SplitTabItem): the lines
-        // past the first.
-        // A split is one line, its pages side by side (SplitTabItem).
-        let pairs = 0
+        let grouped = prefs.usesTabGroups ? browser.shownGroupRows : []
+        // Each split occupies one row, with its pages side by side.
+        let rows = grouped.reduce(ungrouped) { $0 + $1.members.count }
         let heading = icons ? GroupHeading.compactHeight : GroupHeading.height(prefs)
         // A folded group showing none of its tabs still has its empty stack
         // of them under its heading, and the gap after it.
         let headings = CGFloat(grouped.count) * (heading + SideBar.gap)
-            + CGFloat(grouped.filter(\.isEmpty).count) * SideBar.gap
-        let loose = CGFloat(rows.count) * (rowHeight + SideBar.gap) + CGFloat(pairs) * rowHeight + headings
+            + CGFloat(grouped.filter { $0.members.isEmpty }.count) * SideBar.gap
+        let loose = CGFloat(rows) * (rowHeight + SideBar.gap) + headings
         return listBlock + loose + rowHeight + 8
     }
 
@@ -1070,10 +1065,10 @@ struct SideBar: View {
     private var loose: some View {
         VStack(spacing: SideBar.gap) {
             if prefs.usesTabGroups {
-                ForEach(browser.shownGroups, id: \.group.id) { shown in
+                ForEach(browser.shownGroupRows, id: \.group.id) { shown in
                     GroupHeading(browser: browser, group: shown.group, dragSpace: "rows", compact: icons)
                         .padding(.leading, icons ? 0 : CGFloat(shown.depth) * GroupHeading.indent)
-                    groupRows(shown.group, depth: shown.depth)
+                    groupRows(shown.group, members: shown.members, depth: shown.depth)
                 }
             }
             // See the grid: the drag is measured in the column's space, not
@@ -1167,8 +1162,7 @@ struct SideBar: View {
                                        groups: browser.tabGroups, source: tab.id, vertical: true)
     }
 
-    private func groupRows(_ group: TabGroup, depth: Int = 0) -> some View {
-        let members = browser.visibleTabs(in: group)
+    private func groupRows(_ group: TabGroup, members: [Tab], depth: Int) -> some View {
         let inset = icons ? 0 : 14 + CGFloat(depth) * GroupHeading.indent
         let memberSteps = steps(members)
         return VStack(spacing: SideBar.gap) {

@@ -121,15 +121,38 @@ final class PaneStage: NSView {
     }
 
     private var agentRing: AgentRingHost?
+    private weak var agentBrowser: Browser?
+    private var agentCorner: CGFloat = 0
+    private var agentWatch: AnyCancellable?
 
     /// The ring an agent allowed in this window draws round every page on
     /// the stage, and its pill with Stop (AgentRing.swift): here, above
-    /// WebKit, for the reason the find bar is. Always there once asked
-    /// for; it draws nothing while no agent is in.
+    /// WebKit, for the reason the find bar is. Mounted only while an agent
+    /// session is actually active in this window, so idle pages have no
+    /// transparent SwiftUI host layered over WebKit.
     func showAgent(_ browser: Browser?, corner: CGFloat) {
-        guard let browser else {
+        agentBrowser = browser
+        agentCorner = corner
+        guard browser != nil else {
+            agentWatch = nil
             agentRing?.removeFromSuperview()
             agentRing = nil
+            return
+        }
+        if agentWatch == nil {
+            agentWatch = AgentControl.shared.objectWillChange.sink { [weak self] _ in
+                DispatchQueue.main.async { [weak self] in self?.syncAgentRing() }
+            }
+        }
+        syncAgentRing()
+    }
+
+    private func syncAgentRing() {
+        guard let browser = agentBrowser, !AgentControl.shared.allowedSessions(in: browser).isEmpty else {
+            if let ring = agentRing {
+                ring.removeFromSuperview()
+                agentRing = nil
+            }
             return
         }
         if agentRing == nil {
@@ -138,9 +161,9 @@ final class PaneStage: NSView {
             agentRing = host
             addSubview(host, positioned: .above, relativeTo: nil)
         }
-        guard let host = agentRing, host.rootView.corner != corner || !host.wired else { return }
+        guard let host = agentRing, host.rootView.corner != agentCorner || !host.wired else { return }
         host.wired = true
-        host.rootView = AgentRing(browser: browser, corner: corner,
+        host.rootView = AgentRing(browser: browser, corner: agentCorner,
                                   onPillFrame: { [weak host] in host?.pill = $0 },
                                   pages: { [weak self] in self?.pageFrames ?? [:] },
                                   frames: agentFrames)
@@ -345,7 +368,7 @@ final class PaneStage: NSView {
             addSubview(slot, positioned: .below, relativeTo: divider)
             slots.append(slot)
             let shadow = CALayer()
-            shadow.actions = ["bounds": NSNull(), "position": NSNull(), "hidden": NSNull()]
+            shadow.actions = ["bounds": NSNull(), "position": NSNull(), "hidden": NSNull(), "shadowPath": NSNull()]
             layer?.insertSublayer(shadow, at: 0)
             shadows.append(shadow)
         }
@@ -387,6 +410,7 @@ final class PaneStage: NSView {
             for shadow in shadows {
                 shadow.isHidden = !card
                 shadow.backgroundColor = ground
+                if shadow.cornerRadius != corner { shadow.shadowPath = nil }
                 shadow.cornerRadius = corner
                 shadow.cornerCurve = .continuous
                 shadow.shadowColor = NSColor.black.cgColor
@@ -489,8 +513,17 @@ final class PaneStage: NSView {
             if index < shadows.count {
                 // Pages run the stage's full height, so its flip is no matter.
                 let shadow = shadows[index]
-                shadow.frame = frame
-                shadow.isHidden = corner == 0 || !visible
+                let hide = corner == 0 || !visible
+                let resizedShadow = shadow.bounds.size != frame.size
+                if shadow.frame != frame { shadow.frame = frame }
+                shadow.isHidden = hide
+                if !hide && (resizedShadow || shadow.shadowPath == nil) {
+                    let rect = CGRect(origin: .zero, size: frame.size)
+                    let radius = max(0, min(corner, rect.width / 2, rect.height / 2))
+                    shadow.shadowPath = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+                } else if hide && shadow.shadowPath != nil {
+                    shadow.shadowPath = nil
+                }
             }
             // No line round the page the keys go to: as a card or edge to
             // edge, it read as a stray frame on one page of two (Drice,
@@ -503,8 +536,8 @@ final class PaneStage: NSView {
         if let ring = agentRing {
             // Over every page on the stage, gutters and all, and above
             // whatever else the stage holds over them.
-            ring.frame = area
-            addSubview(ring, positioned: .above, relativeTo: nil)
+            if ring.frame != area { ring.frame = area }
+            if subviews.last !== ring { addSubview(ring, positioned: .above, relativeTo: nil) }
         }
         if let bar = findBar {
             let page = focused.flatMap { id in tabs.firstIndex { $0.id == id } }
@@ -542,7 +575,7 @@ final class PaneStage: NSView {
             slotNow[index] = frames[index]
         }
         pageFrames = now
-        if agentRing != nil, agentFrames.pages != now {
+        if agentBrowser != nil, agentFrames.pages != now {
             // Told after layout, not during it.
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.agentFrames.pages != self.pageFrames else { return }

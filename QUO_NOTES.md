@@ -2,6 +2,16 @@
 
 Newest first. Each version starts with its own heading, `## 0.1.0 · 20 November 2026`, and the paragraphs under it. The first paragraph of the newest is the line under the version in Settings › About and the release's notes on GitHub; all of them are in Settings › About › What's New, above Search's own.
 
+## 1.0.13 · 12 December 2026
+
+Faster bookmark search and tab switching, with less background work on pages that update as you read.
+
+Hold Control and press Tab to move through your tabs. Quo now reuses the list until you let go of Control. The sidebar also does less work to lay out large groups of tabs.
+
+Searching a large bookmark collection is quicker. Once exact matches fill the list, Quo can skip checking for typos in the remaining bookmarks. Quo also spends less time finding your most visited sites for a new tab and clearing your browsing history.
+
+On pages like live chats, Quo no longer searches the whole page for a password field every time a new line appears. It still picks up sign-in forms that appear later. The border around a page an agent is using stays still while the agent is idle.
+
 ## 1.0.12 · 9 December 2026
 
 Multiple coding agents over MCP at once, one-click setup for Claude Code, Codex and Antigravity, and site icons that update when sites change them.

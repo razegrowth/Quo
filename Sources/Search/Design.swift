@@ -600,7 +600,7 @@ struct CardEdge: ViewModifier {
             .background {
                 CardShape(on: on)
                     .fill(on ? Palette.ground : .clear)
-                    .shadow(color: .black.opacity(on ? CardEdge.shadow : 0), radius: 6, y: 1)
+                    .shadow(color: .black.opacity(on ? CardEdge.shadow : 0), radius: on ? 6 : 0, y: on ? 1 : 0)
             }
             .overlay {
                 CardShape(on: on)

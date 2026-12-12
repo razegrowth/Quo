@@ -214,7 +214,7 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
       // keep their values back for good, even after a "show password"
       // button turns one into a text box.
       var secrets = globalThis.__searchSecrets || (globalThis.__searchSecrets = new WeakSet());
-      function keepSecret(box) { try { if (box) secrets.add(box); } catch (e) {} }
+      function keepSecret(box) { try { if (box) { secrets.add(box); globalThis.__searchHasSecrets = true; } } catch (e) {} }
       function passwordBox(el) { return !!el && el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password'; }
       // Password boxes something typed or filled into: a keystroke, a
       // paste, a password manager or Search's own fill all say so with an
@@ -237,21 +237,38 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
           }
         }, true);
       });
-      Array.prototype.forEach.call(document.querySelectorAll('input[type="password"]'), keepSecret);
+      var mayHavePassword = false;
+      document.querySelectorAll('input[type="password"]').forEach(function (box) {
+        mayHavePassword = true;
+        keepSecret(box);
+      });
       // A "show password" that swaps the box for a new one holding the
       // same value: the new one is as secret as the one it replaced.
       try {
         new MutationObserver(function (changes) {
-          var gone = [], came = [];
+          var gone = [], came = [], changed = false;
           function inputs(node, into) {
             if (!node || node.nodeType !== 1) return;
             if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') into.push(node);
-            if (node.querySelectorAll) Array.prototype.push.apply(into, node.querySelectorAll('input, textarea'));
+            if (node.firstElementChild) Array.prototype.push.apply(into, node.querySelectorAll('input, textarea'));
           }
           changes.forEach(function (c) {
-            Array.prototype.forEach.call(c.removedNodes, function (n) { inputs(n, gone); });
-            Array.prototype.forEach.call(c.addedNodes, function (n) { inputs(n, came); });
+            if (c.type === 'attributes') {
+              // Show Password alone isn't a completed sign-in.
+              if (passwordBox(c.target)) { mayHavePassword = true; changed = true; }
+              return;
+            }
+            changed = true;
+            if (globalThis.__searchHasSecrets && c.removedNodes.length)
+              Array.prototype.forEach.call(c.removedNodes, function (n) { inputs(n, gone); });
+            if (c.addedNodes.length && (!mayHavePassword || globalThis.__searchHasSecrets))
+              Array.prototype.forEach.call(c.addedNodes, function (n) { inputs(n, came); });
           });
+          // Reuse the fields found for Show Password. A ticking clock or a
+          // streaming answer shouldn't schedule a search of the whole page.
+          if (!mayHavePassword) mayHavePassword = came.some(passwordBox);
+          if (changed && (mayHavePassword || told) && !looking) looking = setTimeout(look, 250);
+          if (!gone.length || !came.length) return;
           var held = gone.filter(function (b) { return secrets.has(b) && b.value; }).map(function (b) { return b.value; });
           if (!held.length) return;
           var typed = gone.filter(function (b) { return touched.has(b) && b.value; }).map(function (b) { return b.value; });
@@ -259,18 +276,22 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
             if (held.indexOf(b.value) >= 0) keepSecret(b);
             if (typed.indexOf(b.value) >= 0) touch(b);
           });
-        }).observe(document, { childList: true, subtree: true });
+        }).observe(document, { childList: true, subtree: true, attributeFilter: ['type'] });
       } catch (err) {}
 
-      // The password box, and the last box before it that could hold a name.
-      function pair() {
+      // Visibility checks do not need to search the form for a username.
+      function visiblePassword() {
         var boxes = document.querySelectorAll('input[type="password"]');
-        var pass = null;
+        mayHavePassword = boxes.length > 0;
         for (var p = 0; p < boxes.length; p++) {
-          var b = boxes[p];
-          var r = b.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) { pass = b; break; }
+          var r = boxes[p].getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) return boxes[p];
         }
+        return null;
+      }
+
+      function pair() {
+        var pass = visiblePassword();
         if (!pass) return null;
         var scope = pass.form || (pass.closest && pass.closest('form')) || document;
         var all = scope.querySelectorAll('input');
@@ -439,7 +460,7 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
       // caret is in, or else the one box on the page that is. A page with
       // more than a handful of boxes to type in is not a first step.
       function named() {
-        if (pair()) return null;
+        if (visiblePassword()) return null;
         var el = document.activeElement;
         if (nameBox(el)) return el;
         var all = document.querySelectorAll('input'), seen = [];
@@ -976,7 +997,7 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
         coded: function (el) { return codeBox(el || document.activeElement); },
         // Whether there is still a sign-in on the page. Asked after a
         // password went out, to tell a sign-in that took from one refused.
-        hasPassword: function () { return !!pair(); },
+        hasPassword: function () { return !!visiblePassword(); },
         // Your card's details, picked from under a box for one: how many
         // boxes took one.
         contact: function (card, alone, box, tint) { return fillContact(card || {}, !!alone, box, tint); },
@@ -1044,7 +1065,7 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
 
       var told = false;
       function tell() {
-        if (told || !pair()) return;
+        if (told || !mayHavePassword || !visiblePassword()) return;
         told = true;
         window.webkit.messageHandlers.officeForms.postMessage({ kind: 'form' });
       }
@@ -1066,17 +1087,14 @@ final class FormRelay: NSObject, WKScriptMessageHandler {
       function look() {
         looking = null;
         if (!told) { tell(); return; }
-        if (pair()) return;
+        if (visiblePassword()) return;
         told = false;
         clearTimeout(settling);
         settling = setTimeout(function () {
-          if (pair()) return;
+          if (visiblePassword()) return;
           window.webkit.messageHandlers.officeForms.postMessage({ kind: 'settled' });
         }, 400);
       }
-      new MutationObserver(function () {
-        if (!looking) looking = setTimeout(look, 250);
-      }).observe(document.documentElement, { childList: true, subtree: true });
 
       // Whether the caret is somewhere on the page that takes typing.
       //

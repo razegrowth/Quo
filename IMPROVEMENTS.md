@@ -31,6 +31,9 @@ Everything Quo has added to or fixed in [Search](https://github.com/driceroland/
 
 ## Looks and feel
 
+- **Less work when switching tabs and searching bookmarks.** Control-Tab reuses the list while Control is held, the sidebar groups tabs in one pass, and bookmark search skips typo checks once exact matches fill the list. *Dec 2026*
+- **Quieter background pages.** A chat streaming an answer no longer triggers repeated full-page password searches, and the agent border stops animating while the agent is idle. *Dec 2026*
+
 - **Sites' icons update when the site changes them**: a page's declared icons are checked each time it loads, and a different first choice (a new logo, or a dark-look icon added beside the light one) is fetched then. Search kept a site's icon for a week without asking the page again, so a changed icon stayed old until then. *Dec 2026*
 
 - **Fewer stutters as you scroll and switch tabs**: work Quo did on its main thread, between frames, is gone or cut down. A page's tiles are drawn in Display P3, what the screen shows, so macOS no longer reads the display's whole colour profile again each time one goes on screen; an extension's requests check their cookies cheapest test first, which had taken a fifth of the main thread's time with extensions installed; the Bookmarks menu is found once, not on every turn of the run loop; the list of favicons is written out away from the main thread; the menu bar, drawn again at every switch of tab, asks whether Apple Intelligence is ready once every few seconds rather than each time; and a switch of tab goes over only the rows in the column whose look changed, the one you left and the one you came to, rather than every row's way of being dragged. *Dec 2026*

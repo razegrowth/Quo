@@ -191,16 +191,21 @@ final class PopupGestureRelay: NSObject, WKScriptMessageHandler {
           const a = el.closest('a[href]');
           if (a) return { link: a.href, target: (a.getAttribute('target') || '').toLowerCase() };
           const meant = el.closest('button, input, select, textarea, label, summary, video, audio, [role=button], [role=link], [onclick], [contenteditable]');
+          if (meant) return { inert: false, cover: false };
           const style = getComputedStyle(el);
           const pointing = style.cursor === 'pointer';
-          // A layer over most of the window that shows nothing: the first
-          // click caught on its way to the page.
-          const box = el.getBoundingClientRect();
-          const big = box.width * box.height >= innerWidth * innerHeight * 0.5;
-          const placed = style.position === 'fixed' || style.position === 'absolute';
-          const clear = parseFloat(style.opacity) < 0.1
-            || (style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.backgroundImage === 'none' && !el.textContent.trim() && !el.querySelector('img, video, canvas, svg'));
-          return { inert: !meant && !pointing, cover: big && placed && clear && !meant };
+          let cover = false;
+          if (style.position === 'fixed' || style.position === 'absolute') {
+            // A layer over most of the window that shows nothing: the first
+            // click caught on its way to the page.
+            const box = el.getBoundingClientRect();
+            if (box.width * box.height >= innerWidth * innerHeight * 0.5) {
+              cover = parseFloat(style.opacity) < 0.1
+                || (style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.backgroundImage === 'none'
+                    && !el.textContent.trim() && !el.querySelector('img, video, canvas, svg'));
+            }
+          }
+          return { inert: !pointing, cover };
         } catch (_) { return null; }
       }
       addEventListener('mousedown', note, true);

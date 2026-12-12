@@ -1314,7 +1314,6 @@ final class Tab: ObservableObject, Identifiable {
         // At the start, so its pageshow runs ahead of the page's own
         // (see KeptScroll.swift).
         add(KeptScroll.script, .atDocumentStart, mainFrameOnly: true, in: Web.world)
-        add(Veiling.picker, .atDocumentStart, mainFrameOnly: true, in: Web.world)
         add(FormRelay.script, .atDocumentEnd, mainFrameOnly: true, in: Web.world)
         // The form script looks at boxes for your card only with Fill in
         // your contact details on.
@@ -1343,10 +1342,10 @@ final class Tab: ObservableObject, Identifiable {
         // The main frame, where the float looks: a video WebKit paused as
         // the page went out of sight still floats (see Isolate.watch).
         add(Isolate.watch, .atDocumentStart, mainFrameOnly: true, in: Web.world)
-        // The store's "Add to Search" only where Search can add extensions.
-        // Before macOS 15.4 it was drawn all the same, and pressing it did
-        // nothing at all; Settings › Extensions says what they need instead.
-        if #available(macOS 15.4, *) {
+        // The store's "Add to Search" only where Search can add extensions,
+        // and only on Chrome Web Store pages so other sites pay nothing.
+        if #available(macOS 15.4, *),
+           (url ?? pageAddress)?.host()?.lowercased() == "chromewebstore.google.com" {
             add(StoreRelay.script, .atDocumentEnd, mainFrameOnly: true, in: Web.world)
         }
         // Only while Settings says so: off, pages get nothing at all.
@@ -1436,7 +1435,9 @@ final class Tab: ObservableObject, Identifiable {
             """, arguments: ["selector": selector]) { shows in then(shows as? Bool ?? false) }
     }
 
-    func startPicking() { web.evaluateInSearch("window.__officeVeil && window.__officeVeil.on()") }
+    func startPicking() {
+        web.evaluateInSearch("\(Veiling.picker)\nwindow.__officeVeil && window.__officeVeil.on()")
+    }
     func stopPicking() { web.evaluateInSearch("window.__officeVeil && window.__officeVeil.off()") }
 
     func foundSignIn() { onSignIn?(self) }
@@ -1664,7 +1665,7 @@ final class Tab: ObservableObject, Identifiable {
     /// Show one hidden thing while the pointer rests on its row in the list.
     func peek(_ selector: String, keeping css: String) {
         web.evaluateInSearch(
-            "window.__officeVeil && window.__officeVeil.peek(`\(escape(css))`, `\(escape(selector))`)"
+            "\(Veiling.picker)\nwindow.__officeVeil && window.__officeVeil.peek(`\(escape(css))`, `\(escape(selector))`)"
         )
     }
 

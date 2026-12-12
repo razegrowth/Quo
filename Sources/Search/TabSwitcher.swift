@@ -196,12 +196,20 @@ final class TabSwitcher: ObservableObject {
     /// order; ten at most. Without `behindFirst` (Settings › Tabs) the last
     /// tab left keeps the second card, so a quick ⌃Tab still goes back to it.
     func ordered(row: [Tab.ID], current: Tab.ID?, behindFirst: Bool) -> [Tab.ID] {
-        let valid = Set(row)
-        let back = behindFirst ? [] : recentIDs.first { $0 != current && valid.contains($0) }.map { [$0] } ?? []
-        var seen: Set<Tab.ID> = []
-        return Array(([current].compactMap { $0 } + back + usedIDs + row)
-            .filter { valid.contains($0) && seen.insert($0).inserted }
-            .prefix(10))
+        var remaining = Set(row)
+        var cards: [Tab.ID] = []
+        if let current, remaining.remove(current) != nil { cards.append(current) }
+        if !behindFirst, let back = recentIDs.first(where: { remaining.contains($0) }) {
+            remaining.remove(back)
+            cards.append(back)
+        }
+        for ids in [usedIDs, row] {
+            for id in ids where remaining.remove(id) != nil {
+                cards.append(id)
+                if cards.count == 10 || remaining.isEmpty { return cards }
+            }
+        }
+        return cards
     }
 
     /// A link just opened behind the page: the latest in the grid.
@@ -230,7 +238,7 @@ final class TabSwitcher: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
-    private func walk(backwards: Bool) {
+    func walk(backwards: Bool) {
         let ring = ring
         guard let selectedID, let index = ring.firstIndex(of: selectedID) else { return }
         let next = (index + (backwards ? -1 : 1) + ring.count) % ring.count

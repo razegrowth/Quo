@@ -219,6 +219,75 @@ final class SpeedBenchTests: XCTestCase {
         prefs.sideWidth = Metrics.side
     }
 
+    /// The same address, open-tab and Ctrl-Tab operations on a busy profile.
+    func testDailySearch() {
+        let browser = makeBrowser(tabs: 150)
+        let saved = Bookmarks(file: "speed-bookmarks-\(UUID()).json")
+        defer { saved.retire() }
+        let names = ["Documentation", "Reports", "News", "Issues", "Design", "Support"]
+        let pages = (0..<3000).map { i in
+            Bookmark.site("Project \(i) \(names[i % names.count])",
+                          URL(string: "https://site\(i).example/team/pull/\(i)")!)
+        }
+        _ = saved.insert(.folder("Imported", pages), into: nil)
+        _ = saved.places(for: "project", limit: 3)
+        let keys = ["pr", "pro", "proj", "proje", "project", "project d", "project doc", "issues", "docum", "documnet", "nosuchsite"]
+        func time(_ count: Int, _ body: (Int) -> Void) -> Double {
+            var samples: [Double] = []
+            for i in 0..<count {
+                let start = CACurrentMediaTime()
+                body(i)
+                samples.append((CACurrentMediaTime() - start) * 1000)
+            }
+            return median(samples)
+        }
+        let bookmarks = time(7) { _ in
+            for key in keys { _ = saved.places(for: key, limit: 3) }
+        }
+        let open = time(100) { i in
+            _ = browser.openPages(matching: ["", "tab", "tab 1", "example", "absent"][i % 5])
+        }
+        browser.switchTabs(backwards: false)
+        XCTAssertTrue(browser.tabSwitcher.active)
+        let cycle = time(100) { _ in browser.switchTabs(backwards: false) }
+        browser.tabSwitcher.cancel()
+        record("daily", ["bookmarkBatch": bookmarks, "openTabs": open, "cycle": cycle])
+    }
+
+    func testHistoryWork() throws {
+        let history = History(file: "speed-history-\(UUID()).json")
+        defer { history.retire() }
+        history.flush()
+        let now = Date()
+        let urls = (0..<History.cap).map { URL(string: "https://site\($0).example/path")! }
+        for (i, url) in urls.enumerated() {
+            history.take(url, title: "Site \(i)", count: i + 1, last: now)
+        }
+        var home: [Double] = [], titles: [Double] = []
+        for i in 0..<25 {
+            let start = CACurrentMediaTime()
+            let sites = history.mostVisited()
+            home.append((CACurrentMediaTime() - start) * 1000)
+            XCTAssertEqual(sites.count, 8)
+            let change = CACurrentMediaTime()
+            for j in 0..<100 { history.retitle(urls[j], "Inbox \(i)") }
+            titles.append((CACurrentMediaTime() - change) * 1000)
+        }
+        var redraw: [Double] = []
+        for _ in 0..<25 {
+            let start = CACurrentMediaTime()
+            let sites = history.mostVisited()
+            redraw.append((CACurrentMediaTime() - start) * 1000)
+            XCTAssertEqual(sites.first?.host, "site\(History.cap - 1).example")
+        }
+        let start = CACurrentMediaTime()
+        let count = history.forget(handed: HistoryForgets(all: now.timeIntervalSince1970))
+        let clear = (CACurrentMediaTime() - start) * 1000
+        XCTAssertEqual(count, History.cap)
+        XCTAssertTrue(history.mostVisited().isEmpty)
+        record("historyWork", ["home": median(home), "redraw": median(redraw), "titles100": median(titles), "clear": clear])
+    }
+
     /// What the field asks the history for on each key, alone.
     func testRanking() throws {
         let browser = makeBrowser(tabs: 1)
@@ -253,7 +322,7 @@ final class SpeedBenchTests: XCTestCase {
             _ = browser.shownTabs
             _ = browser.tabShortcutTargets
             _ = browser.displayedTabs
-            for group in browser.tabGroups { _ = browser.visibleTabs(in: group) }
+            _ = browser.shownGroupRows
             times.append((CACurrentMediaTime() - start) * 1000)
         }
         browser.prefs.usesTabGroups = false

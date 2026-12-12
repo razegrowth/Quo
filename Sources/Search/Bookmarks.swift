@@ -137,6 +137,7 @@ final class Bookmarks {
         let name: String
         let title: String
         let address: String
+        let length: Int
         let url: URL
         /// Name and address together, to search both at once.
         let findable: String
@@ -157,7 +158,7 @@ final class Bookmarks {
     func places(for typed: String, limit: Int) -> (found: [Suggestion], slips: [Suggestion]) {
         let needle = typed.trimmingCharacters(in: .whitespaces).lowercased()
         let words = needle.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard needle.count >= 2, let first = words.first else { return ([], []) }
+        guard limit > 0, needle.count >= 2, let first = words.first else { return ([], []) }
         let bare = History.stripped(needle)
         if sites == nil {
             sites = Bookmarks.sites(roots)
@@ -168,13 +169,19 @@ final class Bookmarks {
         let typed = words.map { Array($0.utf8) }
         var best: [(site: Site, score: Int)] = []
         for site in sites ?? [] {
-            guard let found = Fuzzy.match(typed, in: site.findable) else { continue }
+            // An equal score needs a shorter address to displace the last
+            // result. A name can score at most two, an address prefix three.
+            let last = best.count == limit ? best.last : nil
+            if let last, last.score >= 2, site.length >= last.site.length,
+               last.score == 3 || !site.address.hasPrefix(bare) { continue }
+            guard let found = Fuzzy.match(typed, in: site.findable, allowingTypos: (last?.score ?? 0) == 0)
+            else { continue }
             let score = found == 0 ? 0
                 : site.address.hasPrefix(bare) ? 3
                 : site.title.hasPrefix(needle) || site.title.split(separator: " ").contains(where: { $0.hasPrefix(first) }) ? 2
                 : 1
             let at = best.firstIndex {
-                score > $0.score || (score == $0.score && site.address.count < $0.site.address.count)
+                score > $0.score || (score == $0.score && site.length < $0.site.length)
             } ?? best.endIndex
             guard at < limit else { continue }
             best.insert((site, score), at: at)
@@ -193,7 +200,7 @@ final class Bookmarks {
             guard let url = node.address, ["http", "https", "file"].contains(url.scheme?.lowercased() ?? "") else { return [] }
             let title = node.unnamed ? "" : node.title
             let lowered = title.lowercased(), address = History.stripped(url.absoluteString)
-            return [Site(name: title, title: lowered, address: address, url: url, findable: lowered + " " + address)]
+            return [Site(name: title, title: lowered, address: address, length: address.count, url: url, findable: lowered + " " + address)]
         }
     }
 

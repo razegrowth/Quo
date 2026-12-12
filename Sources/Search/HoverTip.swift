@@ -294,8 +294,11 @@ final class DragAutoScroller {
         self.scrollPort = scrollPort
         self.vertical = vertical
         self.browser = browser
-        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
+        let t = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                self.tick()
+            }
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
@@ -304,6 +307,7 @@ final class DragAutoScroller {
     func stop() {
         timer?.invalidate()
         timer = nil
+        onScroll = nil
         scrollPort = nil
         browser = nil
     }
@@ -311,7 +315,11 @@ final class DragAutoScroller {
     private func tick() {
         guard let scrollView = scrollPort?.scrollView,
               let window = scrollView.window,
-              let doc = scrollView.documentView else { return }
+              let doc = scrollView.documentView else {
+            // A drop can remove the row before it sees the mouse up.
+            stop()
+            return
+        }
         // In production, stop if the mouse button is no longer held.
         if !Store.testing, NSEvent.pressedMouseButtons & 1 == 0 {
             stop()

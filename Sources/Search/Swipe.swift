@@ -84,6 +84,13 @@ enum Swipe {
       function mark(el) {
         var root = el === document.documentElement, vv = window.visualViewport;
         var x = root ? (vv ? vv.pageLeft : window.scrollX) : el.scrollLeft;
+        // Fast path: vertical scroll at horizontal rest avoids reading scrollWidth/clientWidth.
+        if (x <= 0) {
+          if (at.has(el) && Math.abs(at.get(el)) < 1) return;
+          at.set(el, 0);
+          moved.set(el, Date.now());
+          return;
+        }
         // A side bouncing past its edge is not moving along: held to it.
         var max = root ? document.documentElement.scrollWidth - (vv ? vv.width : window.innerWidth) : el.scrollWidth - el.clientWidth;
         x = Math.max(0, Math.min(Math.max(0, max), x));

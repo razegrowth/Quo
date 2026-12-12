@@ -190,8 +190,7 @@ enum Veiling {
     };
     """
 
-    /// The pointing mode. Loaded on every page but asleep: it costs one closure
-    /// and a few functions until somebody actually asks for it.
+    /// Install on first pick or preview. Repeated requests reuse the same listeners.
     static let picker = """
     (function () {
       if (window.__officeVeil) return;

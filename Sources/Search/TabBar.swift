@@ -93,10 +93,11 @@ struct TabBar: View {
                                                        group: nil, strip: geo.size.width, each: each)
                                             }
                                             if pinLine { PinLine() }
-                                            ForEach(browser.shownGroups.map(\.group)) { group in
+                                            ForEach(row.groups, id: \.group.id) { shown in
+                                                let group = shown.group
                                                 GroupHeading(browser: browser, group: group,
                                                              horizontal: true, dragSpace: "strip")
-                                                let members = browser.visibleTabs(in: group)
+                                                let members = shown.members
                                                 let memberSteps = steps(members, each: each)
                                                 ForEach(Array(members.enumerated()), id: \.element.id) { index, tab in
                                                     topTab(tab, index: index, steps: memberSteps,
@@ -344,7 +345,7 @@ struct TabBar: View {
         let visible = scrollView.documentVisibleRect
         guard visible.width > 0 else { return false }
         let shown = browser.displayedTabs
-        let each = measuredEach ?? width(in: strip)
+        let each = measuredEach ?? width(in: strip, tabs: shown, splits: browser.splits)
         let firstLoose = shown.firstIndex { $0.pin == nil }
         var x: CGFloat = 0
         for (index, tab) in shown.enumerated() {
@@ -486,6 +487,7 @@ struct TabBar: View {
     }
 
     private struct Measures {
+        let groups: [Browser.GroupRow]
         let each: CGFloat
         let room: CGFloat
         let content: CGFloat
@@ -493,9 +495,33 @@ struct TabBar: View {
         var overflowing: Bool { content > room + 0.5 }
     }
 
+    /// Measure and draw the same groups. Width and overflow share the
+    /// heading widths, gaps and pins. Only split widths depend on 'each'.
     private func measures(in strip: CGFloat) -> Measures {
-        let each = width(in: strip)
-        return Measures(each: each, room: room(in: strip), content: content(in: strip, each: each))
+        let displayed = browser.displayedTabs
+        let grouping = browser.prefs.usesTabGroups
+        let groups = grouping ? browser.shownGroupRows : []
+        let pins = displayed.filter { $0.pin != nil }.count
+        let loose = displayed.filter { $0.pin == nil && (!grouping || browser.group(of: $0) == nil) }
+        let items = loose + groups.flatMap(\.members)
+        let headings = groups.reduce(CGFloat.zero) { total, row in
+            total + GroupHeading.width(for: row.group.name, numbered: browser.prefs.showsTabShortcuts && row.group.collapsed,
+                                       agent: row.group.agent != nil)
+        }
+        let gaps = CGFloat(max(0, pins + items.count + groups.count - 1)) * Metrics.tabGap
+        let line = TabBar.showsPinLine(displayed, groups: grouping ? browser.tabGroups.count : 0)
+        let fixed = CGFloat(pins) * Metrics.pinWidth + headings + gaps + (line ? PinLine.space : 0)
+        let room = room(in: strip)
+        let extra = pairWidthExtra(in: items, base: Metrics.tabMinWidth, splits: browser.splits)
+        let each = items.isEmpty ? Metrics.tabWidth
+            : max(Metrics.tabMinWidth, min(Metrics.tabWidth, (room - fixed - extra) / CGFloat(items.count)))
+        var total = fixed + CGFloat(items.count) * each + pairWidthExtra(in: items, base: each, splits: browser.splits)
+        if let id = browser.editingTab, let tab = browser.tabs.first(where: { $0.id == id }) {
+            let splitWidth = browser.prefs.splitView ? browser.split(for: tab).map { splitItemWidth(base: each, pages: $0.tabs.count) } : nil
+            let oldWidth = splitWidth ?? (tab.pin != nil ? Metrics.pinWidth : each)
+            total += min(340, strip - lights - leading - 12) - oldWidth
+        }
+        return Measures(groups: groups, each: each, room: room, content: total)
     }
 
     /// The line stands between the pins and the tabs that come and go, and
@@ -516,31 +542,6 @@ struct TabBar: View {
         measures(in: strip).overflowing
     }
 
-    /// Everything in the run at the width the tabs get — and the address
-    /// field's width for a tab being edited, which grows to take it.
-    private func content(in strip: CGFloat, each: CGFloat) -> CGFloat {
-        let displayed = browser.displayedTabs
-        let pinned = CGFloat(displayed.filter { $0.pin != nil }.count)
-        let ungrouped = displayed.filter { $0.pin == nil && browser.group(of: $0) == nil }
-        let grouped = browser.shownGroups.flatMap { browser.visibleTabs(in: $0.group) }
-        let looseTabs = browser.prefs.usesTabGroups ? ungrouped + grouped : displayed.filter { $0.pin == nil }
-        let loose = CGFloat(looseTabs.count)
-        let extra = pairWidthExtra(in: looseTabs, base: each, splits: browser.splits)
-        let headers = browser.prefs.usesTabGroups ? CGFloat(browser.shownGroups.count) : 0
-        let headingWidth = browser.prefs.usesTabGroups
-            ? browser.shownGroups.map(\.group).reduce(CGFloat.zero) { $0 + GroupHeading.width(for: $1.name, numbered: browser.prefs.showsTabShortcuts && $1.collapsed, agent: $1.agent != nil) } : 0
-        let shown = Int(pinned + loose + headers)
-        var total = pinned * Metrics.pinWidth + loose * each + extra
-            + headingWidth + CGFloat(max(0, shown - 1)) * Metrics.tabGap
-            + (pinLine ? PinLine.space : 0)
-        if let id = browser.editingTab, let tab = browser.tabs.first(where: { $0.id == id }) {
-            let splitWidth = browser.prefs.splitView ? browser.split(for: tab).map { splitItemWidth(base: each, pages: $0.tabs.count) } : nil
-            let oldWidth = splitWidth ?? (tab.pin != nil ? Metrics.pinWidth : each)
-            total += min(340, strip - lights - leading - 12) - oldWidth
-        }
-        return total
-    }
-
     /// The strip, less the lights, the helm when it leads, the plus, the
     /// doors at the far end and the air around them. The doors are measured;
     /// until they have been, the helm and the bookmarks stand in for them —
@@ -558,25 +559,6 @@ struct TabBar: View {
     /// title they show their mark alone (Metrics.tabTitled), down to the
     /// mark and its air. Past that, the run scrolls. The pinned squares take
     /// their room off the top.
-    private func width(in strip: CGFloat) -> CGFloat {
-        let displayed = browser.displayedTabs
-        let ungrouped = displayed.filter { $0.pin == nil && browser.group(of: $0) == nil }
-        let grouped = browser.prefs.usesTabGroups ? browser.shownGroups.flatMap { browser.visibleTabs(in: $0.group) } : []
-        let items = browser.prefs.usesTabGroups ? ungrouped + grouped : displayed
-        let pins = displayed.filter { $0.pin != nil }.count
-        if browser.prefs.usesTabGroups {
-            let count = items.count
-            guard count > 0 else { return Metrics.tabWidth }
-            let extra = pairWidthExtra(in: items, base: Metrics.tabMinWidth, splits: browser.splits)
-            let spent = CGFloat(pins) * Metrics.pinWidth + extra
-                + browser.shownGroups.map(\.group).reduce(CGFloat.zero) { $0 + GroupHeading.width(for: $1.name, numbered: browser.prefs.showsTabShortcuts && $1.collapsed, agent: $1.agent != nil) }
-                + CGFloat(max(0, pins + count + browser.shownGroups.count - 1)) * Metrics.tabGap
-                + (pinLine ? PinLine.space : 0)
-            return max(Metrics.tabMinWidth, min(Metrics.tabWidth, (room(in: strip) - spent) / CGFloat(count)))
-        }
-        return width(in: strip, tabs: displayed, splits: browser.splits)
-    }
-
     private func width(in strip: CGFloat, tabs: [Tab], splits: [TabSplit]) -> CGFloat {
         let pinned = CGFloat(tabs.filter { $0.pin != nil }.count)
         let looseTabs = tabs.filter { $0.pin == nil }
@@ -604,7 +586,7 @@ struct TabBar: View {
     }
 
     private func pairWidthExtra(in tabs: [Tab], base: CGFloat, splits: [TabSplit]) -> CGFloat {
-        guard browser.prefs.splitView else { return 0 }
+        guard browser.prefs.splitView, !splits.isEmpty else { return 0 }
         let ids = Set(tabs.map(\.id))
         return splits.reduce(CGFloat.zero) { total, pair in
             guard pair.left != pair.right, ids.contains(pair.left) else { return total }
@@ -1218,7 +1200,7 @@ struct Carried: ViewModifier {
     func body(content: Content) -> some View {
         // Keep the auto-scroller wired to the latest index/steps/closures
         // without mutating SwiftUI state during body evaluation.
-        scroller.onScroll = { moved in
+        scroller.onScroll = held ? { moved in
             guard held, !escaped else { return }
             travel += moved
             var loc = scroller.lastLocation
@@ -1233,7 +1215,7 @@ struct Carried: ViewModifier {
                 reordered = true
                 withAnimation(Motion.settle) { move(target) }
             }
-        }
+        } : nil
         // What it has travelled, less the ground its new place has already
         // given it: until its origin is read, the frame after pick-up, before
         // it has gone anywhere.

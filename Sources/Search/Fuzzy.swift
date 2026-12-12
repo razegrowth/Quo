@@ -10,12 +10,12 @@ import Foundation
 enum Fuzzy {
     /// 1 if every word is in `text` as typed, 0 if one needed a typo
     /// forgiven, nil if one isn't there. Both are lowercased.
-    static func match(_ typed: [[UInt8]], in text: String) -> Int? {
+    static func match(_ typed: [[UInt8]], in text: String, allowingTypos: Bool = true) -> Int? {
         var text = text
         return text.withUTF8 { text in
             var slipped = false
             for word in typed where !contains(text, word) {
-                guard nearly(word, in: text) else { return nil }
+                guard allowingTypos, nearly(word, in: text) else { return nil }
                 slipped = true
             }
             return slipped ? 0 : 1
