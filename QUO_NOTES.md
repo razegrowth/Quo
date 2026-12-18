@@ -2,6 +2,18 @@
 
 Newest first. Each version starts with its own heading, `## 0.1.0 · 20 November 2026`, and the paragraphs under it. The first paragraph of the newest is the line under the version in Settings › About and the release's notes on GitHub; all of them are in Settings › About › What's New, above Search's own.
 
+## 1.0.14 · 18 December 2026
+
+NordPass opens again, and Quo handles slow-loading extensions and large spaces more smoothly.
+
+Clicking NordPass in the toolbar could open a blank popup. Quo now lets the extension finish loading. Popups that take a moment to show their content also keep their size while you wait.
+
+LastPass can reconnect to its background worker, Proton Pass can retry a request after a restart, and MetaMask can finish opening. Quo also preserves session data when it restarts a stalled extension, which helps Dashlane stay signed in. Turning an extension off still clears its session.
+
+Extensions that keep a hidden page open avoid repeated background restarts. If you turn one off and back on quickly, it may take a few seconds to become available while the old process closes.
+
+Switching spaces with hundreds of tabs takes less work when extensions are installed. This update also fixes full-screen animation stalls on high-refresh displays, a crash during profile cleanup and a hang when importing certain split views from Zen.
+
 ## 1.0.13 · 12 December 2026
 
 Faster bookmark search and tab switching, with less background work on pages that update as you read.

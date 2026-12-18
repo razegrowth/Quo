@@ -19,6 +19,13 @@ in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- Quickly switching an extension off and on while it has an offscreen page open waits for its old WebKit process to exit so the new worker can use its browser APIs. Switching it off again cancels the pending load.
+- Extensions keep their session data when Quo restarts a stalled worker. This helps Dashlane stay signed in. Turning an extension off still clears its session.
+- Proton Pass can recover a startup request after the worker restarts. LastPass can connect to its own worker with an empty extension ID, and MetaMask can finish loading when its sandbox restricts browser APIs.
+- An extension popup keeps its last usable size while waiting for content. Extensions with an open offscreen document keep their worker alive to avoid repeated restarts and memory growth.
+- Switching spaces with many tabs and extensions installed spends less time looking up each tab's window and position.
+- Full screen on high refresh rate displays keeps macOS animations running. Deleting a profile before WebKit starts no longer crashes the browser, and circular split views in a Zen import no longer stall it.
+- The NordPass toolbar button opens setup again instead of showing a blank popup. WebKit could freeze the extension when its background worker tried to save an encryption key in IndexedDB. `python3 Tests/extension_worker_cryptokey.py`
 - Search no longer asks to save a password nobody typed. A logged-in dashboard's list asked "Save the password for 40" after a click: its page size was taken for the name and a key the page showed masked for the password. A password is offered only once something was typed or filled into its box, and the name only comes from a box that could hold one: not a list's picker, a page size or a search, and with no form around the password, only a box that says it takes a name. `python3 Tests/password_false_offer.py`
 - Float the video on its own floats only a video you are watching: one playing with sound, or muted after you heard it, big enough to watch, longer than a loop, and not a preview in a link or a thumbnail. Leaving YouTube's home page during a muted hover preview floated the preview, and the little window went black when it ended. A floated video that ends, loses its source or goes from its page now closes the window. ⇧⌘P still floats any video. `python3 Tests/float_preview.py` (idea 923)
 - Closing a window while another stays open stops that window’s background checks for tabs to put to sleep. `swift test --filter KeepAwakeTests`. Thanks [@shawn-t516](https://github.com/shawn-t516) ([#1356](https://github.com/driceroland/Search/pull/1356))

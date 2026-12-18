@@ -433,10 +433,13 @@ final class ExtensionFetchTests: XCTestCase {
         XCTAssertEqual(ExtensionFetch.headerChanges(rules, url: huge, method: "GET")?.isEmpty, true)
         XCTAssertLessThan(Date().timeIntervalSince(started), 1, "over 8 KB: not tried")
 
-        // The matcher's worst: one `*`, then a long literal run that almost
-        // matches everywhere — address × pattern steps.
-        let filter = "*" + String(repeating: "a", count: 4000) + "b"
-        let address = "https://x.example/" + String(repeating: "a", count: 8000)
+        // Each host label makes the domain anchor retry the same long
+        // near-match. One attempt can finish in under 20 ms in release.
+        // Keep the rule and address within the real 4096/8192 byte limits.
+        let filter = "||*" + String(repeating: "a", count: 4000) + "b"
+        let address = "https://" + String(repeating: "x.", count: 64) + "example/" + String(repeating: "a", count: 8000)
+        XCTAssertLessThanOrEqual(filter.utf8.count, 4096)
+        XCTAssertLessThanOrEqual(address.utf8.count, 8192)
         _ = ExtensionFetch.urlFilterMatches("a", "https://x.example/a", caseSensitive: false)   // warm up
         started = Date()
         XCTAssertNil(ExtensionFetch.urlFilterMatches(filter, address, caseSensitive: false, deadline: Date().addingTimeInterval(0.02)))

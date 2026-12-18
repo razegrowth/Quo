@@ -43,6 +43,37 @@ final class ExtensionOffscreen: NSObject, WKNavigationDelegate, WKUIDelegate, WK
 
     static func hasDocument(for id: String) -> Bool { documents[id] != nil }
 
+    // On macOS 27.3 the process hosting an offscreen worker can outlive
+    // disable by ten seconds. Reusing it for a new context leaves the
+    // worker without chrome.runtime. Observe exit only on a rapid re-enable.
+    struct Retirement {
+        let pid: pid_t?
+        let deadline = DispatchTime.now() + 11
+
+        func wait() async {
+            guard DispatchTime.now() < deadline else { return }
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                guard let pid else {
+                    DispatchQueue.main.asyncAfter(deadline: deadline) { done.resume() }
+                    return
+                }
+                let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+                exit.setEventHandler { exit.cancel() }
+                exit.setCancelHandler { done.resume() }
+                exit.activate()
+                // The process might already have exited before registration.
+                if kill(pid, 0) == -1 && errno == ESRCH { exit.cancel() }
+                // A shared process can stay alive. Never wait indefinitely.
+                DispatchQueue.main.asyncAfter(deadline: deadline) { exit.cancel() }
+            }
+        }
+    }
+
+    static func retirement(for id: String) -> Retirement? {
+        guard let document = documents[id], document.awake != nil else { return nil }
+        return Retirement(pid: Stuck.process(of: document.web))
+    }
+
     /// Why the document showing in this view was made — nil for any other
     /// view — for ExtensionCapture, which lends a recording one to the pill.
     static func reasons(of web: WKWebView) -> Set<String>? {
@@ -151,6 +182,49 @@ final class ExtensionOffscreen: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     private var look: NSKeyValueObservation?
     private var macLook: NSObjectProtocol?
 
+    // While the document is open, its extension's worker is kept from going
+    // idle (#2169). WebKit unloads an idle worker after about 30 seconds and
+    // starts the next one in the process of a page the extension already
+    // has, and this page keeps that process alive. Each start there left the
+    // last one's document and global scope behind: Tampermonkey's process
+    // grew about 5 MB a restart, to 2.9 GB in 3.5 hours (WebKit bug 334662).
+    // Giving the document a process of its own doesn't help: WebKit still
+    // starts the next worker beside it. So the document asks the worker
+    // Search's own question (`__searchPing`, which only the worker answers
+    // and the extension's listeners never see) 20 seconds after its last
+    // answer, giving up on one after 10 seconds so at most one is ever in
+    // flight, as Chrome keeps a worker up while events reach it. Nothing is
+    // restarted, nothing piles up. Extensions without an offscreen document
+    // keep WebKit's idle unload.
+    private var awake: Task<Void, Never>?
+    nonisolated static let awakeEvery: Duration = .seconds(20)
+    private static let ping = """
+        const runtime = globalThis.chrome && chrome.runtime;
+        if (!runtime) return false;
+        const asked = Object.getPrototypeOf(runtime).sendMessage.call(runtime, { __searchPing: true });
+        let timer;
+        const late = new Promise(done => { timer = setTimeout(() => done("late"), 10000); });
+        try { return await Promise.race([asked.catch(() => "failed"), late]) === "pong"; }
+        finally { clearTimeout(timer); }
+        """
+
+    private func keepWorkerAwake() {
+        guard let background = extensionContext.webExtension.manifest["background"] as? [String: Any],
+              background["service_worker"] is String else { return }
+        awake?.cancel()
+        awake = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: Self.awakeEvery, tolerance: .seconds(2)) } catch { return }
+                guard let web = self?.web, self?.closed == false else { return }
+                // The next ping waits for this one's answer, or its 10 s
+                // timeout: a worker that never answers can't pile them up.
+                await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                    web.callAsyncJavaScript(Self.ping, in: nil, in: .page) { _ in done.resume() }
+                }
+            }
+        }
+    }
+
     private init(context: WKWebExtensionContext, url: URL, reasons: Set<String>, configuration: WKWebViewConfiguration) {
         extensionContext = context
         extensionID = context.uniqueIdentifier
@@ -209,6 +283,8 @@ final class ExtensionOffscreen: NSObject, WKNavigationDelegate, WKUIDelegate, WK
     private func close(error: Error) {
         guard !closed else { return }
         closed = true
+        awake?.cancel()
+        awake = nil
         look?.invalidate()
         look = nil
         if let macLook { DistributedNotificationCenter.default().removeObserver(macLook) }
@@ -243,6 +319,7 @@ final class ExtensionOffscreen: NSObject, WKNavigationDelegate, WKUIDelegate, WK
                 }
                 self.tabID = id
                 self.ready = true
+                self.keepWorkerAwake()
                 self.finish(.success(()))
             case .failure(let error): self.close(error: error)
             }

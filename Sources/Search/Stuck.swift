@@ -52,7 +52,7 @@ enum Stuck {
         }
     }
 
-    private static func process(of web: WKWebView) -> pid_t? {
+    static func process(of web: WKWebView) -> pid_t? {
         guard web.responds(to: NSSelectorFromString(key)),
               let pid = web.value(forKey: key) as? Int, pid > 0 else { return nil }
         return pid_t(pid)

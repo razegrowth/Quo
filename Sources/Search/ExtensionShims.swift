@@ -584,7 +584,8 @@ enum ExtensionShims {
       // Taken now, not looked up at each use: a sandbox that later locks
       // the globals away (MetaMask's LavaMoat) would break the shim's own
       // code that needs them — every fetch of a Request, every import.
-      const { URL, FileReader, Response, Blob, File, DOMException, HTMLImageElement, HTMLAnchorElement, Element } = root;
+      const { URL, FileReader, Response, Blob, File, DOMException, HTMLImageElement, HTMLAnchorElement, Element,
+              HTMLIFrameElement, ReadableStream, atob, btoa, CryptoKey, WeakRef } = root;
       const chrome = root.chrome || root.browser;
       // A page's own world, where an extension's MAIN-world script runs with
       // this before it, has no extension APIs. Nothing to mend there, and
@@ -676,7 +677,13 @@ enum ExtensionShims {
         // came again — Cosmos's button, and the one on its images, did
         // nothing. WebKit's `browser` already is what the polyfill makes.
         const ownBrowser = key === "browser" && typeof ServiceWorkerGlobalScope !== "undefined" && root instanceof ServiceWorkerGlobalScope;
-        try { Object.defineProperty(root, key, { configurable: key === "browser", enumerable: d.enumerable, get: () => value, set: (v) => { if (!ownBrowser && carries(v)) value = v; } }); } catch (e) {}
+        // The worker's goes on the global's prototype: LavaMoat takes only
+        // own globals, so MetaMask's worker heard nothing once it started.
+        const holder = ownBrowser ? Object.getPrototypeOf(root) : root;
+        try {
+          Object.defineProperty(holder, key, { configurable: key === "browser", enumerable: d.enumerable, get: () => value, set: (v) => { if (!ownBrowser && carries(v)) value = v; } });
+          if (holder !== root) delete root[key];
+        } catch (e) {}
       }
       // On a web page this is a content script: only Chrome's behaviour is
       // mended there, no API that Chrome doesn't give content scripts either.
@@ -1200,6 +1207,47 @@ enum ExtensionShims {
             try { Object.defineProperty(container, "ready", { configurable: true, get: () => Promise.resolve(registration) }); } catch (x) {}
           }, true);
         }
+      }
+      // WebKit wraps a CryptoKey for IndexedDB by waiting on the main
+      // thread, which is also running the extension worker. This freezes
+      // the worker and its popup (NordPass). Report an unsupported value
+      // synchronously so the extension can use its storage fallback.
+      // Adapted from Search 23501545. Leave pages and content scripts alone.
+      if (worker && root.IDBObjectStore && typeof CryptoKey === "function") {
+        const checkKeys = value => {
+          if (!value || typeof value !== "object") return;
+          const seen = new Set(), pending = [value];
+          const visit = item => {
+            if (item && typeof item === "object" && !seen.has(item)) pending.push(item);
+          };
+          while (pending.length) {
+            const item = pending.pop();
+            if (seen.has(item)) continue;
+            if (item instanceof CryptoKey) {
+              throw new DOMException("Cannot store a CryptoKey from an extension service worker.", "DataCloneError");
+            }
+            seen.add(item);
+            if (ArrayBuffer.isView(item) || item instanceof ArrayBuffer || (Blob && item instanceof Blob)) continue;
+            if (item instanceof Map) {
+              item.forEach((v, k) => { visit(k); visit(v); });
+            } else if (item instanceof Set) {
+              item.forEach(visit);
+            } else {
+              for (const key of Object.keys(item)) visit(item[key]);
+            }
+          }
+        };
+        const guardWrite = (proto, name) => {
+          const original = proto[name];
+          if (typeof original !== "function") return;
+          proto[name] = function (...args) {
+            checkKeys(args[0]);
+            return original.apply(this, args);
+          };
+        };
+        guardWrite(root.IDBObjectStore.prototype, "put");
+        guardWrite(root.IDBObjectStore.prototype, "add");
+        if (root.IDBCursor) guardWrite(root.IDBCursor.prototype, "update");
       }
       // WebKit runs an extension's worker on its web process's main thread,
       // and a worker's WebSocket waits there for the main thread to set up
@@ -2740,10 +2788,13 @@ enum ExtensionShims {
         // The message itself doesn't wait on the answer: a worker busy
         // starting up can take seconds. An empty reply means gone; silence
         // for a quarter of a minute does too.
-        let asking = false;
-        const check = () => {
-          if (!hasWorker || asking || Date.now() - heard < 5000) return;
-          asking = true;
+        // One question at a time, shared by whoever needs the answer: the
+        // check that every message starts, and an empty reply to a page
+        // (below). It settles "alive", or "revived" once the browser has
+        // been asked to take the extension up afresh.
+        let probing = null;
+        const probe = () => {
+          if (probing) return probing;
           // Asked three times, a second apart, then once more after waking
           // it — only then taken for gone: a restart has consequences
           // (welcome pages, a popup loading again), and a question can go
@@ -2756,15 +2807,18 @@ enum ExtensionShims {
             () => native("background.wake", []).catch(() => {}).then(() => pause(1000)).then(ask)];
           const attempt = (i, last) => i >= tries.length || last === "pong" ? Promise.resolve(last) : tries[i]().then((r) => attempt(i + 1, r));
           const started = Date.now();
-          attempt(0).then((r) => {
+          probing = attempt(0).then((r) => {
             // Any real answer from the worker meanwhile says it runs, too:
             // the question alone can go unheard from a page that listens.
-            if (r === "pong" || heard >= started) heard = Math.max(heard, Date.now());
-            else {
-              if (__SEARCH_VERBOSE__) native("debug.error", ["worker check: " + String(r) + " from " + location.pathname]).catch(() => {});
-              native("background.revive", []).catch(() => {});
-            }
-          }).finally(() => { asking = false; });
+            if (r === "pong" || heard >= started) { heard = Math.max(heard, Date.now()); return "alive"; }
+            if (__SEARCH_VERBOSE__) native("debug.error", ["worker check: " + String(r) + " from " + location.pathname]).catch(() => {});
+            return native("background.revive", []).catch(() => {}).then(() => "revived");
+          }).finally(() => { probing = null; });
+          return probing;
+        };
+        const check = () => {
+          if (!hasWorker || probing || Date.now() - heard < 5000) return;
+          probe();
         };
         // Never from the background itself: a background page (WebKit makes
         // one when a manifest names scripts beside its worker, as Language
@@ -2772,13 +2826,52 @@ enum ExtensionShims {
         // reaches it — every check came back empty, and the extension was
         // restarted over and over.
         checkWorker = page && !background ? check : () => {};
+        // The check above brings a lost worker back, but the message that
+        // found it gone has already been answered with nothing: a popup
+        // that asks its worker for its state as it opens took that for a
+        // dead extension and said so (Proton Pass: "Your browser is having
+        // difficulties activating"). So an empty answer to one of the
+        // extension's own pages waits on the same question, with the same
+        // patience: a worker that answers it heard the message and chose to
+        // say nothing, or is only busy, and nothing is what the page gets,
+        // as before — never the message a second time. Only once the
+        // extension has been taken up afresh, and its new worker answers,
+        // is the message sent once more. A lost worker answers the question
+        // with nothing at once, so that takes seconds; a busy one can keep
+        // it waiting, so the page is answered within twenty seconds
+        // whatever happens, and a message not sent again by then never is.
+        let recovering = null;
+        const recover = () => {
+          if (recovering) return recovering;
+          const ping = Object.getPrototypeOf(runtime).sendMessage;
+          const ask = () => Promise.race([ping.call(runtime, { __searchPing: true }), new Promise((r) => setTimeout(() => r("late"), 4000))]).catch(() => undefined);
+          const pause = (ms) => new Promise((w) => setTimeout(w, ms));
+          let expired = false, timer = 0;
+          const deadline = new Promise((r) => { timer = setTimeout(() => { expired = true; r("late"); }, 20000); });
+          // A revive reloads the worker from scratch: wait for it to
+          // answer, up to the deadline.
+          const back = () => expired ? Promise.resolve(false)
+            : pause(500).then(ask).then((r) => { if (r !== "pong") return back(); heard = Math.max(heard, Date.now()); return true; });
+          const settled = probe().then((state) => state === "alive" ? "alive" : back().then((ok) => ok ? "back" : "gone"));
+          recovering = Promise.race([settled, deadline]).finally(() => { clearTimeout(timer); recovering = null; });
+          return recovering;
+        };
+        const answered = (args, first) => !(page && !background && hasWorker) ? first
+          : first.then((r) => r !== undefined ? r : recover().then((state) => {
+            if (__SEARCH_VERBOSE__ && state !== "alive") native("debug.error", ["empty reply, worker " + state + " from " + location.pathname]).catch(() => {});
+            return state === "back" ? send(...args).then((again) => { if (again !== undefined) heard = Date.now(); return again; }) : undefined;
+          }));
         put(runtime, "sendMessage", (...args) => {
           const callback = typeof args[args.length - 1] === "function" ? args.pop() : null;
           // Never heard back by the one that sends it, so said for it.
           if (!inContent) tell(typeof args[0] === "string" && args.length > 1 && typeof args[1] !== "function" ? args[1] : args[0], "passes");
           checkWorker();
-          const original = send(...args).then((r) => { if (r !== undefined) heard = Date.now(); return r; });
-          const relayed = typeof args[0] !== "string" && !(args[0] && Object.keys(args[0]).some((k) => k.startsWith("__search"))) ? relay(args[0]) : null;
+          const own = !(args[0] && typeof args[0] === "object" && Object.keys(args[0]).some((k) => k.startsWith("__search")));
+          const first = send(...args).then((r) => { if (r !== undefined) heard = Date.now(); return r; });
+          // Only a message for this extension's own worker: another
+          // extension's silence says nothing about this one's.
+          const original = own && (typeof args[0] !== "string" || args[0] === runtime.id) ? answered(args, first) : first;
+          const relayed = typeof args[0] !== "string" && own ? relay(args[0]) : null;
           return replied(firstReply(original, relayed), callback, "The message port closed before a response was received.");
         });
       }
@@ -2916,8 +3009,17 @@ enum ExtensionShims {
           return told ? told.then(() => open(options, ...rest)) : open(options, ...rest);
         });
       }
-      define("offscreen", ["createDocument", "closeDocument", "hasDocument"], [],
-        { Reason: new Proxy({}, { get: (_, key) => String(key) }) });
+      const offscreen = ["createDocument", "closeDocument", "hasDocument"];
+      const Reason = new Proxy({}, { get: (_, key) => String(key) });
+      define("offscreen", offscreen, [], { Reason });
+      // On macOS 27.3 WebKit supplies a non-replaceable offscreen object.
+      // Route its methods through ExtensionOffscreen as on earlier systems
+      // so the worker stays alive only while its document exists.
+      for (const space of [chrome.offscreen, root.browser && root.browser.offscreen]) {
+        if (!space) continue;
+        for (const m of offscreen) put(space, m, call("offscreen." + m));
+        put(space, "Reason", Reason);
+      }
       define("tabGroups", ["get", "query", "update", "move"],
         ["onCreated", "onRemoved", "onUpdated", "onMoved"], { TAB_GROUP_ID_NONE: -1,
           // Read as the worker starts: Claude's lists its colours in a class.
@@ -5298,10 +5400,13 @@ enum ExtensionShims {
         // another extension would hear the numbered wrapper, not the message,
         // and a content script's port reaches the worker with the website as
         // sender, so the worker leaves it plain; numbering one end only hides
-        // its messages from the extension.
+        // its messages from the extension. An empty id is the extension's
+        // own, as Chrome takes it: LastPass's popup opens its state port
+        // with connect("", {name}), and left plain it was handed the
+        // worker's wrapper, threw, and fell back to its sign-in.
         put(runtime, "connect", (...args) => {
           const port = connect.apply(runtime, args);
-          const kept = inContent || (typeof args[0] === "string" && args[0] !== runtime.id) ? port : number(port);
+          const kept = inContent || (typeof args[0] === "string" && args[0] && args[0] !== runtime.id) ? port : number(port);
           pin(kept, kept);
           return kept;
         });

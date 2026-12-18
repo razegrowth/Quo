@@ -292,6 +292,9 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
       // or it opened 25 points tall and jumped to its height a second on.
       if (d.scrollHeight > v.clientHeight + 1) h = Math.max(h, d.scrollHeight);
       back();
+      // After reveal an empty page inherits the popover's width. Its
+      // zero content height still means there is nothing to size yet.
+      if (h <= 0) return null;
       return [w, Math.min(600, Math.max(25, Math.ceil(h + innerHeight - v.clientHeight)))];
     }
     """
@@ -321,7 +324,9 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
     }
 
     private func apply(_ size: NSSize) {
-        guard let popover else { return }
+        // A popup waiting for its worker measures at WebKit's minimum.
+        // Keep the last usable size until the content arrives (NordPass).
+        guard let popover, max(size.width, size.height) > 25 else { return }
         if abs(size.width - popover.contentSize.width) > 1 || abs(size.height - popover.contentSize.height) > 1 {
             // The popover takes its size from its view controller, and goes
             // back to it: both are told.
@@ -376,7 +381,7 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
         if ticks <= 8 {
             web.evaluateJavaScript("(\(ExtensionPopup.preferred))()") { [weak self] value, _ in
                 MainActor.assumeIsolated {
-                    guard let self, let pair = value as? [Double], pair.count == 2 else { return }
+                    guard let self, self.web === web, self.popover === popover, let pair = value as? [Double], pair.count == 2 else { return }
                     let wanted = NSSize(width: pair[0], height: pair[1])
                     let now = popover.contentSize
                     if abs(wanted.width - now.width) > 2 || abs(wanted.height - now.height) > 2 { self.apply(wanted) }
@@ -390,7 +395,7 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
         // Bitwarden's narrow setting shrinks it.
         web.evaluateJavaScript("[\(ExtensionPopup.reach)('width'), (() => { const d = document.documentElement; return d && d.scrollHeight > d.clientHeight ? d.scrollHeight : 0; })(), (() => { const m = window.__searchSizing || (window.__searchSizing = {}), d = document.documentElement, v = document.compatMode === 'BackCompat' ? document.body : d, w = d.getBoundingClientRect().width, gutter = innerWidth - v.clientWidth; if (Math.abs(w - v.clientWidth) > 1) return (m.w = w) + gutter; return m.w && Math.abs(m.w - v.clientWidth) <= 1 ? m.w + gutter : 0; })()]") { value, _ in
             MainActor.assumeIsolated {
-                guard let pair = value as? [Double], pair.count == 3 else { return }
+                guard self.web === web, self.popover === popover, let pair = value as? [Double], pair.count == 3 else { return }
                 let now = popover.contentSize
                 let width = pair[2] > 0 ? max(25, pair[2].rounded(.up)) : max(now.width, pair[0])
                 let wanted = NSSize(width: min(800, width), height: min(600, max(now.height, pair[1])))

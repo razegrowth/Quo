@@ -65,7 +65,11 @@ final class EmptyHalfOpenTabsTests: XCTestCase {
     private func withBrowser(_ body: (Browser, [Tab]) throws -> Void) rethrows {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
-        let browser = Browser(record: WindowRecord())
+        // The first window can restore the session saved by a preceding
+        // suite. Start from an explicit empty row so Notes is the ninth tab.
+        var record = WindowRecord()
+        record.rows[record.space.uuidString] = Session.Shape(tabs: [], active: 0)
+        let browser = Browser(record: record)
         let prefs = browser.prefs
         let saved = (prefs.usesTabGroups, prefs.splitView)
         defer {
@@ -78,8 +82,9 @@ final class EmptyHalfOpenTabsTests: XCTestCase {
         let titles = (1...8).map { "Page \($0)" } + ["Notes"]
         for (number, title) in titles.enumerated() {
             if number > 0 { browser.newTab() }
-            browser.tabs.last?.restore(url: URL(string: "https://example.invalid/\(number + 1)")!, title: title)
+            browser.active?.restore(url: URL(string: "https://example.invalid/\(number + 1)")!, title: title)
         }
+        XCTAssertEqual(browser.tabs.map(\.title), titles)
         // Looked at from the last to the first: "Notes" longest ago.
         for tab in browser.tabs.reversed() { browser.select(tab) }
         try body(browser, browser.tabs)
