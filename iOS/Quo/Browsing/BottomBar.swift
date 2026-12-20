@@ -252,7 +252,7 @@ private struct StackCard: View {
             } else {
                 ZStack {
                     Color(tab.topColor)
-                    SiteMark(host: tab.host, size: 16)
+                    SiteMark(host: tab.incognito ? nil : tab.host, size: 16)
                 }
             }
         }

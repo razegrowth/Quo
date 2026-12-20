@@ -221,7 +221,7 @@ struct ToolbarPanel: View {
         }
     }
 
-    private enum HandOn: Hashable { case ask, download, downloads, send, pip }
+    private enum HandOn: Hashable { case ask, download, downloads, send, pip, bookmark }
 
     /// Ask This Page where Apple Intelligence is; Download
     /// for a PDF or other file shown as it is; what's downloading; Send to
@@ -229,6 +229,7 @@ struct ToolbarPanel: View {
     private var handOnRows: [HandOn] {
         var rows: [HandOn] = []
         let targets = sync.on ? sync.targets : []
+        if let scheme = tab.url?.scheme, ["https", "http"].contains(scheme) { rows.append(.bookmark) }
         if tab.url != nil, OnDevice.available { rows.append(.ask) }
         if tab.url != nil, tab.isDocument { rows.append(.download) }
         if !downloads.active.isEmpty { rows.append(.downloads) }
@@ -240,6 +241,12 @@ struct ToolbarPanel: View {
     @ViewBuilder
     private func handOnRow(_ row: HandOn) -> some View {
         switch row {
+        case .bookmark:
+            Button {
+                dismiss()
+                browser.sheet = .bookmark
+            } label: { Row(symbol: "bookmark", title: "Save bookmark") }
+                .buttonStyle(RowButton())
         case .ask:
             Button {
                 dismiss()
@@ -476,6 +483,13 @@ struct SiteSettingsView: View {
                 .pickerStyle(.menu)
             }
             Section {
+                if let tab = browser.tabs.current, let host {
+                    NavigationLink {
+                        WebsiteDataView(host: host, store: browser.tabs.store(for: tab))
+                    } label: {
+                        Label("Website data", systemImage: "externaldrive")
+                    }
+                }
                 Button {
                     browser.sheet = nil
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { browser.sheet = .settings }

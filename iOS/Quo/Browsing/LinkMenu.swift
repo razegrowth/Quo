@@ -117,7 +117,7 @@ final class LinkPreview: UIViewController {
             preferredContentSize = CGSize(width: bounds.width, height: bounds.height * 0.48)
             return
         }
-        let page = PageSummary(url: url)
+        let page = PageSummary(url: url, incognito: !store.isPersistent)
         summary = page
         page.read(url, store: store)
         let holder = UIView()

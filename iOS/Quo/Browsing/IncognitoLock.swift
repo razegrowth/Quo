@@ -44,8 +44,22 @@ final class IncognitoLock: ObservableObject {
 
     func leaving() {
         // Face ID's own prompt makes Quo inactive; that's not leaving.
-        guard on, !unlocking, !Tabs.shared.incognito.isEmpty else { return }
+        guard on, !unlocking else { return }
+        if Tabs.shared.closed.contains(where: { $0.incognito }) {
+            Tabs.shared.expirePrivateUndo()
+            if Browser.shared.notice == "Closed Incognito tab" {
+                Browser.shared.notice = nil
+                Browser.shared.noticeAction = nil
+            }
+        }
+        guard !Tabs.shared.incognito.isEmpty else { return }
         covered = true
+        if Tabs.shared.current?.incognito == true {
+            let browser = Browser.shared
+            if browser.sheet == .ask || browser.sheet == .reader || browser.sheet == .site || browser.sheet == .bookmark {
+                browser.sheet = nil
+            }
+        }
     }
 
     func left() {

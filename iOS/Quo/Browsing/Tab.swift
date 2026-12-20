@@ -44,7 +44,15 @@ final class Tab: ObservableObject, Identifiable {
 
     /// Back and forward as WebKit keeps them, for a tab restored.
     var interactionState: Data?
+    var pendingScroll: CGFloat?
+    var savedScroll: CGFloat? {
+        if let pendingScroll { return pendingScroll }
+        guard let scroll = web?.scrollView else { return nil }
+        return max(0, scroll.contentOffset.y + scroll.adjustedContentInset.top)
+    }
     private(set) var web: WKWebView?
+    fileprivate var edited = false
+    fileprivate var submitted = false
     private var watchers: [NSKeyValueObservation] = []
     private lazy var helper = TabHelper(tab: self)
     /// Told when the page scrolls, for the bottom bar.
@@ -78,10 +86,12 @@ final class Tab: ObservableObject, Identifiable {
     // MARK: - the page
 
     /// The page, made now if it wasn't: the address, or where it left off.
-    func webView(store: WKWebsiteDataStore) -> WKWebView {
+    func webView(store: WKWebsiteDataStore, popup: WKWebViewConfiguration? = nil) -> WKWebView {
         if let web { return web }
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = store
+        // WebKit supplies the related configuration and drives the initial
+        // navigation itself for window.open, including blank and POST windows.
+        let config = popup ?? WKWebViewConfiguration()
+        if popup == nil { config.websiteDataStore = store }
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = .all
@@ -90,12 +100,28 @@ final class Tab: ObservableObject, Identifiable {
         controller.addUserScript(WKUserScript(source: TabHelper.reportScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         controller.addUserScript(WKUserScript(source: Media.script(keepPlaying: AppSettings.shared.playsInBackground),
                                               injectionTime: .atDocumentStart, forMainFrameOnly: false))
+        // Observe edits in every frame without reading any field values.
+        let edits = """
+        (() => {
+          function changed() {
+            window.webkit.messageHandlers.quoEdited.postMessage(true);
+            document.removeEventListener('input', changed, true);
+            document.removeEventListener('change', changed, true);
+          }
+          document.addEventListener('input', changed, true);
+          document.addEventListener('change', changed, true);
+        })();
+        """
+        controller.addUserScript(WKUserScript(source: edits, injectionTime: .atDocumentStart,
+                                              forMainFrameOnly: false, in: .defaultClient))
+        controller.add(helper, contentWorld: .defaultClient, name: "quoEdited")
         controller.add(helper, name: "quo")
         controller.add(helper, name: "quoMedia")
         config.userContentController = controller
         Blocker.shared.tune(controller, for: url?.host())
 
         let web = WKWebView(frame: .zero, configuration: config)
+        if desktop { web.customUserAgent = Tab.desktopAgent }
         web.navigationDelegate = helper
         web.uiDelegate = helper
         web.isFindInteractionEnabled = true
@@ -106,13 +132,51 @@ final class Tab: ObservableObject, Identifiable {
         web.backgroundColor = .systemBackground
         self.web = web
         watch(web)
+        if popup != nil { return web }
+        if let url, let offset = pendingScroll, offset > 0 {
+            restoreScroll(offset, at: url, in: web)
+        } else { pendingScroll = nil }
         if let state = interactionState {
+            let expected = url
             web.interactionState = state
             interactionState = nil
+            // Some histories restore to an empty view. Give WebKit the
+            // first turn and never replace a live navigation or an error.
+            if let expected, ["http", "https"].contains(expected.scheme) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak web] in
+                    guard let self, let web, self.web === web, self.failure == nil,
+                          !web.isLoading, web.url == nil || web.url?.absoluteString == "about:blank",
+                          self.url == expected || self.url?.absoluteString == "about:blank" else { return }
+                    web.load(URLRequest(url: expected))
+                }
+            }
         } else if let url {
             web.load(URLRequest(url: url))
         }
         return web
+    }
+
+    // WebKit restores the back list but can leave the current page at the top.
+    // Wait for layout, yielding to any gesture or subsequent navigation.
+    private func restoreScroll(_ offset: CGFloat, at expected: URL, in web: WKWebView) {
+        Task { [weak self, weak web] in
+            defer { if self?.web === web { self?.pendingScroll = nil } }
+            for attempt in 0..<60 {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, let web, self.web === web, self.pendingScroll != nil else { return }
+                let scroll = web.scrollView
+                guard !scroll.isTracking, !scroll.isDecelerating else { return }
+                if web.isLoading || web.url == nil || web.url?.absoluteString == "about:blank" { continue }
+                guard web.url == expected else { return }
+                let inset = scroll.adjustedContentInset
+                let bottom = scroll.contentSize.height - scroll.bounds.height + inset.bottom
+                let target = offset - inset.top
+                if scroll.bounds.height > 0 && (bottom >= target || attempt == 59) {
+                    scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: max(-inset.top, min(target, bottom))), animated: false)
+                    return
+                }
+            }
+        }
     }
 
     private func watch(_ web: WKWebView) {
@@ -141,6 +205,7 @@ final class Tab: ObservableObject, Identifiable {
             web.observe(\.underPageBackgroundColor) { [weak self] web, _ in MainActor.assumeIsolated { self?.pageColor = web.underPageBackgroundColor } },
             web.scrollView.observe(\.contentOffset) { [weak self] scroll, _ in MainActor.assumeIsolated {
                 guard let self else { return }
+                if scroll.isTracking || scroll.isDecelerating { self.pendingScroll = nil }
                 let y = scroll.contentOffset.y + scroll.adjustedContentInset.top
                 let delta = y - self.lastOffset
                 self.lastOffset = y
@@ -154,6 +219,8 @@ final class Tab: ObservableObject, Identifiable {
     var webViewIfBuilt: WKWebView? { web }
 
     func load(_ url: URL) {
+        pendingScroll = nil
+        interactionState = nil
         self.url = url
         failure = nil
         if let web { web.load(URLRequest(url: url)) }
@@ -204,7 +271,7 @@ final class Tab: ObservableObject, Identifiable {
             // Kept for next time, encoded and written off the main thread:
             // a JPEG takes long enough to cost the screen several frames.
             let url = Tab.thumbnailURL(id)
-            nonisolated(unsafe) let shot = image
+            let shot = image
             Task.detached(priority: .utility) {
                 if let data = shot.jpegData(compressionQuality: 0.6) { try? data.write(to: url) }
             }
@@ -224,7 +291,7 @@ final class Tab: ObservableObject, Identifiable {
     /// The picture from disk, read and decoded off the main thread, so
     /// opening the tab switcher never waits on it.
     func loadThumbnail() {
-        guard thumbnail == nil, !loadingThumbnail else { return }
+        guard !incognito, thumbnail == nil, !loadingThumbnail else { return }
         loadingThumbnail = true
         let url = Tab.thumbnailURL(id)
         Task { [weak self] in
@@ -280,12 +347,23 @@ final class Tab: ObservableObject, Identifiable {
         }
     }
 
+    var canDiscard: Bool {
+        guard let web, !isPopup, !edited, !submitted, !web.isLoading,
+              web.cameraCaptureState == .none, web.microphoneCaptureState == .none,
+              let scheme = web.url?.scheme, scheme == "http" || scheme == "https" else { return false }
+        return true
+    }
+
     /// Put away: the page closed, its place kept.
     func unload() {
         guard let web else { return }
+        pendingScroll = savedScroll
         interactionState = web.interactionState as? Data
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "quoEdited", contentWorld: .defaultClient)
         web.configuration.userContentController.removeScriptMessageHandler(forName: "quo")
         web.configuration.userContentController.removeScriptMessageHandler(forName: "quoMedia")
+        web.navigationDelegate = nil
+        web.uiDelegate = nil
         web.removeFromSuperview()
         watchers = []
         self.web = nil
@@ -300,6 +378,7 @@ final class Tab: ObservableObject, Identifiable {
 
     fileprivate func pageReported(addresses: [String], icon: String?) {
         if !bare { blocked = Blocker.shared.count(addresses, on: url?.host()) }
+        guard !incognito else { return }
         if let icon, let iconURL = URL(string: icon), let host = url?.host() {
             Favicons.shared.offer(iconURL, for: host)
         } else if let host = url?.host() {
@@ -372,7 +451,15 @@ final class Tab: ObservableObject, Identifiable {
     }
 
     /// Opens another tab (a link with target=_blank, window.open).
-    var openTab: ((URL, Bool) -> WKWebView?)?
+    weak var opener: Tab?
+    private(set) var isPopup = false
+
+    func makePopup(configuration: WKWebViewConfiguration, opener: Tab) -> WKWebView {
+        self.opener = opener
+        isPopup = true
+        desktop = opener.desktop
+        return webView(store: configuration.websiteDataStore, popup: configuration)
+    }
     /// A long-pressed link opened in another tab: in front or behind, and
     /// whether in Incognito.
     var openLink: ((URL, _ front: Bool, _ incognito: Bool) -> Void)?
@@ -405,6 +492,11 @@ private final class TabHelper: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
     """
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.webView === tab?.web else { return }
+        if message.name == "quoEdited" {
+            tab?.edited = true
+            return
+        }
         if message.name == "quoMedia" {
             tab?.noteVideo(mainFrame: message.frameInfo.isMainFrame)
             return
@@ -424,7 +516,7 @@ private final class TabHelper: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
             tab.onStartDownload?(action.request)
             return (.cancel, preferences)
         }
-        if action.targetFrame?.isMainFrame ?? true { lastRequest = action.request }
+        if action.targetFrame?.isMainFrame == true { lastRequest = action.request }
         let scheme = url.scheme?.lowercased() ?? ""
         // Mail, phone, maps, the App Store and other apps: their own apps,
         // for a link you tapped or a form you sent. Anything else (a
@@ -448,9 +540,10 @@ private final class TabHelper: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
         let site = Sites.shared.settings(for: url.host())
         let bare = tab.bare && Sites.key(url.host()) == Sites.key(tab.url?.host())
         Blocker.shared.tune(webView.configuration.userContentController, for: url.host(), bare: bare)
-        if site.blockTrackers, !bare, let (clean, count) = Blocker.scrub(url) {
+        if site.blockTrackers, !bare, action.targetFrame?.isMainFrame == true,
+           let (clean, count) = Blocker.cleanedNavigation(action.request) {
             tab.noteScrubbed(count)
-            webView.load(URLRequest(url: clean))
+            webView.load(clean)
             return (.cancel, preferences)
         }
         // A link to a site with an app of its own opens there when asked to.
@@ -489,6 +582,8 @@ private final class TabHelper: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         Trace.mark("commit \(webView.url?.host() ?? "")")
+        tab?.edited = false
+        tab?.submitted = lastRequest?.httpMethod != "GET"
         tab?.committed(webView.url)
     }
 
@@ -503,9 +598,17 @@ private final class TabHelper: NSObject, WKNavigationDelegate, WKUIDelegate, WKS
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        guard let url = action.request.url else { return nil }
-        _ = tab?.openTab?(url, true)
-        return nil
+        guard let tab, tab.web === webView, !tab.incognito || !IncognitoLock.shared.hiding else { return nil }
+        return Tabs.shared.popup(from: tab, configuration: configuration)
+    }
+
+    func webViewDidClose(_ webView: WKWebView) {
+        guard let tab, tab.isPopup, tab.web === webView else { return }
+        let tabs = Tabs.shared
+        if tabs.current === tab, let opener = tab.opener, tabs.all.contains(where: { $0 === opener }) {
+            tabs.select(opener)
+        }
+        tabs.close(tab, remember: false)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

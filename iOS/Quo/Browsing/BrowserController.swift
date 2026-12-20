@@ -292,6 +292,36 @@ final class BrowserController: UIViewController, UIGestureRecognizerDelegate {
         return slot
     }
 
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        trimPages(underPressure: true)
+    }
+
+    /// Keep recent pages live. Detached slots and their tabs both retain
+    /// the web view, so they must be released together. Check again after
+    /// WebKit replies in case the user has already returned to that tab.
+    private func trimPages(underPressure: Bool) {
+        let limit = underPressure ? 2 : 8
+        guard slots.count > limit, hop == nil else { return }
+        let oldest = slots.values.sorted { $0.tab.lastActive < $1.tab.lastActive }
+        for slot in oldest where slot.superview == nil && slot.tab.canDiscard {
+            guard let web = slot.web else { continue }
+            web.requestMediaPlaybackState { [weak self, weak slot, weak web] playback in
+                guard playback == .none || playback == .paused,
+                      let self, let slot, let web, self.hop == nil,
+                      self.slots.count > limit, self.slots[slot.tab.id] === slot,
+                      slot.superview == nil, self.front !== slot,
+                      self.tabs.current !== slot.tab, self.tabs.previous !== slot.tab,
+                      !self.tabs.all.contains(where: { $0.opener === slot.tab }),
+                      slot.tab.web === web, slot.tab.canDiscard, slot.tab.liveState != nil,
+                      !Downloads.shared.isDownloading(in: web) else { return }
+                self.slots[slot.tab.id] = nil
+                slot.tab.unload()
+                self.tabs.saveSoon()
+            }
+        }
+    }
+
     /// The front page, the one the tab button hops to just behind it (so
     /// a hop shows it live from the first frame), and two more held ready
     /// but hidden. Any further back are put away; their tabs keep them.
@@ -313,6 +343,7 @@ final class BrowserController: UIViewController, UIGestureRecognizerDelegate {
                 slot.removeFromSuperview()
             }
         }
+        trimPages(underPressure: false)
         // The tab to hop back to, its page made a moment after things settle.
         if let previous, slots[previous.id]?.superview == nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in

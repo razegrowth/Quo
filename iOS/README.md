@@ -20,11 +20,12 @@ The app is then in `iOS/build/Build/Products/Debug-iphonesimulator/Quo.app`.
 
 ## What's shared with the Mac
 
-The iPhone target builds five of the Mac's own files from `Sources/Search`, so the two can't drift:
+The iPhone target builds six of the Mac's own files from `Sources/Search`, so the two can't drift:
 
 - `SyncMerge.swift`: the sync format and its merge, and how spaces, pins and bookmarks are made from it (`SyncItems.applySpaces`, `applyPins`, `applyBookmarks`).
 - `SyncRecord.swift`: what a CloudKit record looks like, its zone, type, name and encrypted fields.
 - `SyncTabs.swift`: open tabs as each device publishes them, and how the others' are read.
+- `SyncHistory.swift` handles shared browsing history and deletions.
 - `FilterList.swift`: the EasyList converter the blocker uses.
 - `Engine.swift`: the search engines.
 
@@ -32,7 +33,7 @@ The iPhone target builds five of the Mac's own files from `Sources/Search`, so t
 
 ## Sync
 
-The iPhone is one more device in the same records: container `iCloud.com.edinabazi.quo`, private database, zone `Sync`, record type `SyncFile`, one record per device per scope, its content in CloudKit's encrypted fields. It reads every Mac's file in the Personal profile's scope, merges them as a Mac does, and writes its own, so a pin made on the iPhone reaches the Mac. It never writes the Mac's settings (`app` scope), only reads its search engine from them.
+The iPhone is one more device in the same records: container `iCloud.com.edinabazi.quo`, private database, zone `Sync`, record type `SyncFile`, one record per device per scope, its content in CloudKit's encrypted fields. It reads every Mac's file in the Personal profile's scope, merges them as a Mac does, and writes its own, so changes to pins, bookmarks and folders reach the Mac. It never writes the Mac's settings (`app` scope), only reads its search engine from them.
 
 Open tabs are handed over, never merged: each device writes its own in the scope `tabs-profile-<id>` (the iPhone's is the Personal profile's), at most every twenty seconds and at once when it goes to the background, and reads the others'. The spaces sheet shows each Mac's tabs under the space they're open in; the Mac shows the iPhone's in ⌘T. Incognito tabs are never written. A Quo from before passes the scope over.
 
@@ -60,8 +61,21 @@ To try it on the phone before the App ID exists, build without iCloud: `QUO_CLOU
 
 ## Being the default browser
 
-iOS lists an app under Settings › Apps › Default Browser App only with Apple's `com.apple.developer.web-browser` entitlement, which Apple grants on request (the default browser entitlement form on developer.apple.com). Until then, Set Quo as Default Browser opens Quo's page in Settings.
+The Quo target requests `com.apple.developer.web-browser`. Device builds need a provisioning profile that includes this entitlement. In Settings › Apps › Default Apps › Browser App, select Quo to test opening links from other apps.
+
+## Browser controls
+
+- Tap the tab count in the switcher to search open tabs. Drag a title by its grip to reorder it. Hold a preview for **Close other tabs**. The menu closes all tabs in the selected mode or just the search results.
+- Open **Settings → History** to search by title or address. Swipe a row to delete it, or use **Clear** to choose a time range.
+- Choose **Save bookmark** in the page toolbar. Open **Bookmarks** in Spaces or Settings, then swipe a row to edit or move it. The plus menu adds bookmarks and folders.
+- Open **Website data** in Settings or the current site's settings. Clearing a domain removes its cookies and storage and can sign you out.
+- In **Downloads**, tap a running GET transfer to pause it. Tap again to resume where supported or restart. Only regular transfers keep recovery information across launches.
+- Open **Archive** to restore a tab. Quo keeps the page's WebKit history, desktop preference and reading position when available. Older archive entries reopen by URL.
 
 ## Debugging
 
 `QUO_TRACE=1` logs each page's decide, start, commit and finish times as `QUOTRACE` lines, and why Reader found nothing.
+
+## Browser regression tests
+
+Run `iOS/test-browser.sh` from the repo root. It creates and removes a disposable iPhone 17 simulator, disables iCloud and uses a simulated sync backend. Set `QUO_RUNTIME` and `QUO_DEVICE_TYPE` to installed simulator identifiers if you don't have iOS 26.5. Tests that change tab, history or sync state skip outside a simulator named `QuoRegression-…` with CloudKit disabled.

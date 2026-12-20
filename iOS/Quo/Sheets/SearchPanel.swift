@@ -64,7 +64,12 @@ struct SearchPanel: View {
         }
         // Drawn up and let go: now the keyboard.
         .onChange(of: drawnRow == nil) { _, settled in if settled { focusSoon() } }
-        .onDisappear { dictation.stop() }
+        .onDisappear { asking?.cancel(); dictation.stop() }
+        .onChange(of: incognito) { _, _ in
+            asking?.cancel()
+            engineWords = []
+            ghost = nil
+        }
         .onChange(of: text) { _, new in textChanged(new) }
         .onChange(of: dictation.words) { _, words in if !words.isEmpty { text = words } }
     }
@@ -172,7 +177,7 @@ struct SearchPanel: View {
             let rows = Array(suggestions.prefix(4))
             VStack(spacing: 0) {
                 ForEach(rows) { row in
-                    Button { choose(row) } label: { SuggestionRow(row: row) }
+                    Button { choose(row) } label: { SuggestionRow(row: row, incognito: incognito) }
                         .buttonStyle(RowStyle())
                 }
             }
@@ -246,7 +251,7 @@ struct SearchPanel: View {
             rows.insert(Suggestion(id: "go", kind: .page(url), title: Address.shown(url), note: "Open", host: url.host()), at: 0)
         } else if let url = Address.url(typed) {
             rows.insert(Suggestion(id: "go", kind: .page(url), title: typed, note: "Open", host: url.host()), at: 0)
-        } else if let site = Routing.site(for: typed) {
+        } else if let site = Routing.site(for: typed, incognito: incognito) {
             // A site's name: the site, first (Routing).
             rows.insert(Suggestion(id: "site", kind: .page(site), title: Address.shown(site), note: "Go to site", host: site.host()), at: 0)
         } else if Routing.isQuestion(typed) {
@@ -262,7 +267,7 @@ struct SearchPanel: View {
             rows.append(Suggestion(id: "search", kind: .page(results), title: typed,
                                    note: "Search \(settings.engine.name(custom: settings.customTemplate))", host: nil))
         }
-        for words in engineWords.prefix(5) where words.lowercased() != lower {
+        for words in engineWords.prefix(incognito ? 0 : 5) where words.lowercased() != lower {
             rows.append(Suggestion(id: "s" + words, kind: .search(words), title: words, note: nil, host: nil))
         }
         return rows
@@ -352,7 +357,9 @@ struct SearchPanel: View {
         let sync = MacSync.shared
         for pin in sync.pins(in: sync.currentSpaceID) { add(URL(string: pin.home), 20) }
         for (_, home) in flatten(sync.bookmarks) { add(URL(string: home), 5) }
-        for tab in Tabs.shared.all where !tab.incognito { add(tab.url, 3) }
+        if !incognito {
+            for tab in Tabs.shared.regular { add(tab.url, 3) }
+        }
         let best = weight
             .compactMap { host, w -> (String, Double)? in
                 let name = www ? "www." + host : host
@@ -399,9 +406,9 @@ struct SearchPanel: View {
         }
         asking = Task {
             try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !incognito else { return }
             let found = await EngineWords.fetch(url)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !incognito else { return }
             engineWords = found
         }
     }
@@ -409,6 +416,7 @@ struct SearchPanel: View {
 
 private struct SuggestionRow: View {
     let row: SearchPanel.Suggestion
+    let incognito: Bool
 
     var body: some View {
         HStack(spacing: 12) {
@@ -417,7 +425,7 @@ private struct SuggestionRow: View {
                     Image(systemName: "magnifyingglass").font(.system(size: 18, weight: .medium)).foregroundStyle(Q.ink)
                         .frame(width: 24, height: 24)
                 } else {
-                    SiteMark(host: row.host, size: 24)
+                    SiteMark(host: incognito ? nil : row.host, size: 24)
                 }
             }
             Text(row.title)

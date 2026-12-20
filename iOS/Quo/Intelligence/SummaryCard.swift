@@ -8,6 +8,7 @@ import WebKit
 final class PageSummary: ObservableObject {
     @Published private(set) var title: String
     let site: String
+    let incognito: Bool
     @Published private(set) var summary: String?
     @Published private(set) var failed: String?
     @Published private(set) var reading = true
@@ -16,7 +17,8 @@ final class PageSummary: ObservableObject {
     /// Summaries already made, by address, while Quo is open.
     private static var known: [URL: (title: String, summary: String?, failed: String?)] = [:]
 
-    init(url: URL, title: String? = nil) {
+    init(url: URL, title: String? = nil, incognito: Bool = false) {
+        self.incognito = incognito
         let host = url.host() ?? ""
         site = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
         self.title = title ?? site
@@ -24,7 +26,7 @@ final class PageSummary: ObservableObject {
 
     /// A link's page, read as PageReader reads it.
     func read(_ url: URL, store: WKWebsiteDataStore?) {
-        if let had = Self.known[url] { return settle(had.title, had.summary, had.failed) }
+        if !incognito, let had = Self.known[url] { return settle(had.title, had.summary, had.failed) }
         job = Task { [weak self] in
             let read = await PageReader.readForSummary(url, store: store)
             guard !Task.isCancelled, let self else { return }
@@ -52,7 +54,7 @@ final class PageSummary: ObservableObject {
     func cancel() { job?.cancel() }
 
     private func settle(_ title: String, _ summary: String?, _ failed: String?, url: URL? = nil) {
-        if let url { Self.known[url] = (title, summary, failed); if Self.known.count > 40 { Self.known.removeAll() } }
+        if !incognito, let url { Self.known[url] = (title, summary, failed); if Self.known.count > 40 { Self.known.removeAll() } }
         withAnimation(Q.settle) {
             self.title = title
             self.summary = summary
@@ -69,7 +71,7 @@ struct SummaryCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                SiteMark(host: page.site, size: 16)
+                SiteMark(host: page.incognito ? nil : page.site, size: 16)
                 Text(page.site)
                     .font(Q.footnote.weight(.medium))
                     .foregroundStyle(Q.muted)

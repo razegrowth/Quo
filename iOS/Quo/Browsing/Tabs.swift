@@ -41,6 +41,8 @@ final class Tabs: ObservableObject {
         var title: String
         var lastActive: Date
         var state: Data?
+        var desktop: Bool?
+        var scroll: CGFloat?
     }
 
     struct Archived: Codable, Identifiable, Equatable {
@@ -48,6 +50,10 @@ final class Tabs: ObservableObject {
         var url: String
         var title: String
         var archived: Date
+        // Optional for archives written by earlier releases.
+        var state: Data?
+        var desktop: Bool?
+        var scroll: CGFloat?
     }
 
     /// Incognito's own store: in memory, gone with the last incognito tab.
@@ -66,6 +72,8 @@ final class Tabs: ObservableObject {
         all = saved.map { item in
             let tab = Tab(id: item.id, url: item.url.flatMap(URL.init(string:)), title: item.title, lastActive: item.lastActive)
             tab.interactionState = item.state
+            tab.desktop = item.desktop ?? false
+            tab.pendingScroll = item.scroll
             return tab
         }
         archived = Store.read([Archived].self, "archive.json") ?? []
@@ -81,12 +89,10 @@ final class Tabs: ObservableObject {
     var incognito: [Tab] { all.filter(\.incognito) }
 
     private func wire(_ tab: Tab) {
-        tab.openTab = { [weak self, weak tab] url, front in
-            guard let self else { return nil }
-            self.open(url, incognito: tab?.incognito ?? false, front: front)
-            return nil
+        tab.onDownload = { [weak tab] download in
+            guard let web = tab?.web else { return }
+            Downloads.shared.take(download, from: web)
         }
-        tab.onDownload = { download in Downloads.shared.take(download) }
         tab.onStartDownload = { [weak self, weak tab] request in
             guard let self, let tab else { return }
             Downloads.shared.start(request, in: tab)
@@ -112,15 +118,25 @@ final class Tabs: ObservableObject {
     func open(_ url: URL?, incognito: Bool = false, front: Bool = true) -> Tab {
         Trace.mark("open \(url?.host() ?? "")")
         let tab = Tab(url: url, incognito: incognito)
+        insert(tab, front: front)
+        return tab
+    }
+
+    func popup(from opener: Tab, configuration: WKWebViewConfiguration) -> WKWebView {
+        let tab = Tab(url: nil, incognito: opener.incognito)
+        let web = tab.makePopup(configuration: configuration, opener: opener)
+        insert(tab, front: true)
+        return web
+    }
+
+    private func insert(_ tab: Tab, front: Bool) {
         wire(tab)
         if let current, let index = all.firstIndex(where: { $0.id == current.id }) {
             all.insert(tab, at: index + 1)
         } else {
             all.append(tab)
         }
-        if front { select(tab) }
-        save()
-        return tab
+        if front { select(tab) } else { save() }
     }
 
     /// The tab you were on before this one: what the tab button shows, and
@@ -138,21 +154,30 @@ final class Tabs: ObservableObject {
     }
 
     func close(_ tab: Tab, remember: Bool = true) {
-        guard let index = all.firstIndex(where: { $0.id == tab.id }) else { return }
-        if remember, let url = tab.url {
-            closed.insert(Closed(id: tab.id, url: url.absoluteString, title: tab.shownTitle, incognito: tab.incognito,
-                                 lastActive: tab.lastActive, closedAt: Date(),
-                                 state: tab.liveState ?? tab.interactionState, index: index), at: 0)
-            if let picture = tab.thumbnail { closedPictures[tab.id] = picture }
-            if closed.count > Tabs.mostClosed {
-                for gone in closed[Tabs.mostClosed...] { closedPictures[gone.id] = nil }
-                closed.removeLast(closed.count - Tabs.mostClosed)
+        close(ids: [tab.id], remember: remember)
+    }
+
+    func close(ids: Set<UUID>, remember: Bool) {
+        let selected = all.enumerated().filter { ids.contains($0.element.id) }
+        guard !selected.isEmpty else { return }
+        if remember {
+            var recent: [Closed] = []
+            for (index, tab) in selected.reversed() {
+                guard let url = tab.url else { continue }
+                recent.append(Closed(id: tab.id, url: url.absoluteString, title: tab.shownTitle, incognito: tab.incognito,
+                                     lastActive: tab.lastActive, closedAt: Date(),
+                                     state: tab.liveState ?? tab.interactionState, index: index))
+                if let picture = tab.thumbnail { closedPictures[tab.id] = picture }
+                if recent.count == Tabs.mostClosed { break }
             }
+            closed.insert(contentsOf: recent, at: 0)
+            for gone in closed.dropFirst(Tabs.mostClosed) { closedPictures[gone.id] = nil }
+            closed = Array(closed.prefix(Tabs.mostClosed))
             saveClosed()
         }
-        tab.close()
-        all.remove(at: index)
-        if current?.id == tab.id {
+        for (_, tab) in selected { tab.close() }
+        all.removeAll { ids.contains($0.id) }
+        if let front = current, ids.contains(front.id) {
             current = nil
             UserDefaults.standard.removeObject(forKey: "tabs.front")
         }
@@ -162,7 +187,7 @@ final class Tabs: ObservableObject {
     }
 
     func closeAll(incognito: Bool, remember: Bool = true) {
-        for tab in all where tab.incognito == incognito { close(tab, remember: remember) }
+        close(ids: Set(all.filter { $0.incognito == incognito }.map(\.id)), remember: remember)
     }
 
     // MARK: - closed lately
@@ -184,6 +209,11 @@ final class Tabs: ObservableObject {
         return tab
     }
 
+    func expirePrivateUndo() {
+        for item in closed where item.incognito { closedPictures[item.id] = nil }
+        closed.removeAll { $0.incognito }
+    }
+
     func forgetClosed(_ item: Closed) {
         closed.removeAll { $0.id == item.id }
         closedPictures[item.id] = nil
@@ -202,25 +232,30 @@ final class Tabs: ObservableObject {
         Store.write(closed.filter { !$0.incognito }, "closed.json")
     }
 
-    func move(from source: Int, to destination: Int) {
-        guard all.indices.contains(source), all.indices.contains(destination) else { return }
-        let tab = all.remove(at: source)
-        all.insert(tab, at: destination)
+    @Published private(set) var manualOrder = UserDefaults.standard.bool(forKey: "tabs.manualOrder")
+    var deckOrder: [Tab] { manualOrder ? all : all.sorted { $0.lastActive < $1.lastActive } }
+
+    /// Reorder only the visible browsing mode. Preserve the other mode's slots.
+    func move(_ source: UUID, onto target: UUID) {
+        guard source != target, let tab = all.first(where: { $0.id == source }),
+              !tab.incognito || !IncognitoLock.shared.hiding else { return }
+        let ordered = deckOrder
+        var group = ordered.filter { $0.incognito == tab.incognito }
+        guard let from = group.firstIndex(where: { $0.id == source }),
+              let to = group.firstIndex(where: { $0.id == target }) else { return }
+        let moved = group.remove(at: from)
+        group.insert(moved, at: to)
+        var iterator = group.makeIterator()
+        manualOrder = true
+        UserDefaults.standard.set(true, forKey: "tabs.manualOrder")
+        all = ordered.map { $0.incognito == tab.incognito ? iterator.next() ?? $0 : $0 }
         save()
     }
 
     /// The tab already showing a page, so a pin isn't opened twice.
     func tab(showing url: URL) -> Tab? {
-        let wanted = Tabs.bare(url)
-        return all.first { !$0.incognito && $0.url.map(Tabs.bare) == wanted }
-    }
-
-    private static func bare(_ url: URL) -> String {
-        var text = url.absoluteString.lowercased()
-        for prefix in ["https://", "http://"] where text.hasPrefix(prefix) { text.removeFirst(prefix.count) }
-        if text.hasPrefix("www.") { text.removeFirst(4) }
-        while text.hasSuffix("/") { text.removeLast() }
-        return text
+        let wanted = Address.pageKey(url)
+        return all.first { !$0.incognito && $0.url.map(Address.pageKey) == wanted }
     }
 
     // MARK: - the archive
@@ -232,7 +267,8 @@ final class Tabs: ObservableObject {
         guard !stale.isEmpty else { return }
         for tab in stale {
             if let url = tab.url {
-                archived.insert(Archived(id: tab.id, url: url.absoluteString, title: tab.shownTitle, archived: now), at: 0)
+                archived.insert(Archived(id: tab.id, url: url.absoluteString, title: tab.shownTitle, archived: now,
+                                         state: tab.liveState ?? tab.interactionState, desktop: tab.desktop, scroll: tab.savedScroll), at: 0)
             }
             tab.close()
         }
@@ -243,9 +279,15 @@ final class Tabs: ObservableObject {
     }
 
     func restore(_ item: Archived) {
+        guard archived.contains(where: { $0.id == item.id }), let url = URL(string: item.url) else { return }
+        let tab = Tab(id: item.id, url: url, title: item.title)
+        tab.interactionState = item.state
+        tab.desktop = item.desktop ?? false
+        tab.pendingScroll = item.scroll
+        insert(tab, front: true)
+        saveDeep()
         archived.removeAll { $0.id == item.id }
         Store.write(archived, "archive.json")
-        open(URL(string: item.url))
     }
 
     func forgetArchived(_ item: Archived) {
@@ -263,7 +305,7 @@ final class Tabs: ObservableObject {
     func save() {
         let saved = regular.map { tab in
             Saved(id: tab.id, url: tab.url?.absoluteString, title: tab.title, lastActive: tab.lastActive,
-                  state: (tab.isBuilt ? nil : tab.interactionState))
+                  state: (tab.isBuilt ? nil : tab.interactionState), desktop: tab.desktop, scroll: tab.savedScroll)
         }
         Store.write(saved, "tabs.json")
         MacSync.shared.tabsChanged()
@@ -280,9 +322,10 @@ final class Tabs: ObservableObject {
 
     /// Before the app goes away: each page's back and forward kept too.
     func saveDeep() {
+        pendingSave?.cancel()
         let saved = regular.map { tab -> Saved in
             Saved(id: tab.id, url: tab.url?.absoluteString, title: tab.title, lastActive: tab.lastActive,
-                  state: tab.liveState ?? tab.interactionState)
+                  state: tab.liveState ?? tab.interactionState, desktop: tab.desktop, scroll: tab.savedScroll)
         }
         Store.write(saved, "tabs.json")
     }

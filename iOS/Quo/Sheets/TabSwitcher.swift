@@ -21,6 +21,8 @@ struct TabSwitcher: View {
     @State private var phase: Phase = .arriving
     /// Which card is in focus, as a continuous index, so a drag moves the
     /// whole deck between them.
+    @ObservedObject private var lock = IncognitoLock.shared
+    @State private var presentation = DeckPresentation()
     @State private var position: CGFloat = 0
     @State private var dragFrom: CGFloat?
     @State private var axis: Axis?
@@ -62,12 +64,14 @@ struct TabSwitcher: View {
                     empty.frame(width: g.W, height: g.H)
                 }
 
-                // Only the cards that can be seen: off the right edge, or
-                // tucked out of sight on the left, they aren't drawn at all,
-                // so the deck moves as smoothly with forty tabs as with four.
-                ForEach(Array(cards.enumerated()).filter { inSight($0.element, index: $0.offset, g: g) },
-                        id: \.element.id) { index, tab in
-                    card(tab, index: index, count: cards.count, g: g)
+                // Cull at the displayed position, not the landing point. A
+                // fast flick can cross several cards before it settles.
+                DeckMotion(position: position, presentation: presentation) { displayed in
+                    ForEach(Array(cards.enumerated()).filter {
+                        inSight($0.element, d: CGFloat($0.offset) - displayed, g: g)
+                    }, id: \.element.id) { index, tab in
+                        card(tab, index: index, d: CGFloat(index) - displayed, g: g)
+                    }
                 }
 
                 foot(g)
@@ -78,32 +82,72 @@ struct TabSwitcher: View {
             .gesture(drag(g, cards: cards))
             .simultaneousGesture(SpatialTapGesture().onEnded { tap($0.location, g: g, cards: cards) })
             .simultaneousGesture(press(g, cards: cards))
+            .overlay(alignment: .top) {
+                if phase == .open && peeked == nil {
+                    Button {
+                        Haptics.tap()
+                        browser.sheet = .grid
+                    } label: {
+                        Label(cards.count == 1 ? "1 tab" : "\(cards.count) tabs", systemImage: "square.grid.2x2")
+                            .font(Q.bodyEmphasis).foregroundStyle(.white)
+                            .padding(.horizontal, 16).frame(height: 40)
+                            .background(.ultraThinMaterial, in: Capsule())
+                    }
+                    .buttonStyle(PressStyle())
+                    .accessibilityLabel("Search and manage tabs")
+                    .accessibilityIdentifier("switcher.grid")
+                    .padding(.top, windowInsets.top + 3)
+                }
+            }
             .overlay { peekView }
         }
         .ignoresSafeArea()
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { windowInsets = $0 }
         .environment(\.colorScheme, .dark)
         .onAppear(perform: arrive)
-        .onChange(of: tabs.all.map(\.id)) { _, ids in takeIn(ids) }
+        .onDisappear { holding?.cancel(); peek?.cancel() }
+        .onChange(of: lock.hiding) { _, hidden in
+            guard hidden else { return }
+            holding?.cancel()
+            if peeked?.incognito == true {
+                peek?.cancel()
+                peek = nil
+                peeked = nil
+            }
+            if let lifted, tabs.incognito.contains(where: { $0.id == lifted }) {
+                self.lifted = nil
+                lift = 0
+            }
+        }
+        .onChange(of: tabs.all.map(\.id)) { _, ids in
+            if browser.sheet == .grid || (tabs.manualOrder && ids != order) {
+                let focused = order.indices.contains(Int(position.rounded())) ? order[Int(position.rounded())] : nil
+                order = tabs.deckOrder.map(\.id)
+                position = CGFloat(focused.flatMap { order.firstIndex(of: $0) } ?? max(0, order.count - 1))
+            } else {
+                takeIn(ids)
+            }
+        }
     }
 
     /// Whether a card shows anywhere in the open deck (where every card
     /// ends up, or starts from), or is the one growing to or from the page.
-    private func inSight(_ tab: Tab, index: Int, g: Deck) -> Bool {
+    private func inSight(_ tab: Tab, d: CGFloat, g: Deck) -> Bool {
         if tab.id == lifted || tab.id == tabs.current?.id { return true }
         if case .leaving(let chosen) = phase, chosen == tab.id { return true }
-        let d = CGFloat(index) - position
         return d >= -4.05 && g.x(d) < g.W + 1
     }
 
     // MARK: - one card
 
     @ViewBuilder
-    private func card(_ tab: Tab, index: Int, count: Int, g: Deck) -> some View {
-        let d = CGFloat(index) - position
+    private func card(_ tab: Tab, index: Int, d: CGFloat, g: Deck) -> some View {
         let frame = frame(of: tab, d: d, g: g)
         let open = phase == .open
-        let liftY = lifted == tab.id ? min(0, lift) : 0
+        // Leaving the visible range during a scroll is not a dismissal.
+        let isLifted = lifted == tab.id
+        let removal: AnyTransition = isLifted ? thrown(g) : .identity
+        let liftY = isLifted ? min(0, lift) : 0
         let shown = cardOpacity(tab, d: d)
         let headerWidth = max(0, min(g.cardW, g.x(d + 1) - g.x(d) - 8))
 
@@ -113,7 +157,7 @@ struct TabSwitcher: View {
             .opacity(open ? shown * g.dimHeader(d) : 0)
             .zIndex(Double(index) * 2 + 1)
             .allowsHitTesting(false)
-            .transition(thrown(g))
+            .transition(removal)
 
         DeckCard(tab: tab, width: frame.width, height: frame.height,
                  radius: radius(of: tab), dim: open ? g.dim(d) : 0,
@@ -123,7 +167,7 @@ struct TabSwitcher: View {
             .opacity(shown * (1 + min(0, liftY) / g.H * 1.6))
             .zIndex(Double(index) * 2)
             .allowsHitTesting(false)
-            .transition(thrown(g))
+            .transition(removal)
     }
 
     /// A card closed by a flick carries on up and off the screen on its own
@@ -165,7 +209,7 @@ struct TabSwitcher: View {
     // MARK: - coming and going
 
     private func arrive() {
-        let sorted = tabs.all.sorted { $0.lastActive < $1.lastActive }
+        let sorted = tabs.deckOrder
         order = sorted.map(\.id)
         sorted.forEach { $0.loadThumbnail() }
         // The tab you were on in the middle: the page shrinks into its card.
@@ -173,7 +217,7 @@ struct TabSwitcher: View {
         // the page you were on shrinking into its card peeking in on the
         // right, so going back to the last tab is one tap.
         let current = sorted.firstIndex { $0.id == tabs.current?.id } ?? (sorted.count - 1)
-        position = CGFloat(max(0, current - 1))
+        position = CGFloat(max(0, tabs.manualOrder ? current : current - 1))
         DispatchQueue.main.async {
             withAnimation(Self.move) {
                 phase = .open
@@ -183,7 +227,7 @@ struct TabSwitcher: View {
     }
 
     private func choose(_ tab: Tab) {
-        guard phase == .open else { return }
+        guard phase == .open, !tab.incognito || !lock.hiding else { return }
         // Its page goes behind the switcher now, live, so it has drawn by
         // the time the card has grown over the screen.
         browser.screen?.prepare(tab)
@@ -195,6 +239,7 @@ struct TabSwitcher: View {
         // Once the card covers the screen, the page is in front under it
         // and the switcher goes: the same picture, on the same spot.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard browser.panel == .switcher, tabs.all.contains(where: { $0 === tab }) else { return }
             var quiet = Transaction()
             quiet.disablesAnimations = true
             withTransaction(quiet) {
@@ -205,17 +250,21 @@ struct TabSwitcher: View {
     }
 
     private func close(_ tab: Tab) {
-        let title = tab.shownTitle
+        guard !tab.incognito || !lock.hiding else { return }
+        let title = tab.incognito ? "Incognito tab" : tab.shownTitle
         withAnimation(Self.snap) {
             order.removeAll { $0 == tab.id }
             tabs.close(tab)
-            position = min(position, CGFloat(max(0, order.count - 1)))
+            position = max(0, min(position.rounded(), CGFloat(max(0, order.count - 1))))
             lifted = nil
             lift = 0
         }
         // Undo, while the notice is up: the card comes back where it was.
-        guard let item = tabs.closed.first(where: { $0.id == tab.id }) else { return }
+        let id = tab.id
+        guard tabs.closed.contains(where: { $0.id == id }) else { return }
         browser.say("Closed \(title)", actionTitle: "Undo") { [browser, tabs] in
+            guard let item = tabs.closed.first(where: { $0.id == id }),
+                  !item.incognito || !IncognitoLock.shared.hiding else { return }
             browser.notice = nil
             browser.noticeAction = nil
             Haptics.tap()
@@ -251,8 +300,20 @@ struct TabSwitcher: View {
                 let t = value.translation
                 if axis == nil {
                     axis = abs(t.width) > abs(t.height) ? .horizontal : .vertical
-                    dragFrom = position
-                    if axis == .vertical { lifted = cardAt(value.startLocation, g: g, cards: cards)?.id }
+                    let displayed = presentation.index
+                    dragFrom = displayed
+                    if axis == .horizontal {
+                        lifted = nil
+                        lift = 0
+                    } else {
+                        if let tab = cardAt(value.startLocation, g: g, cards: cards),
+                           !tab.incognito || !lock.hiding {
+                            position = displayed
+                            lifted = tab.id
+                        } else {
+                            lifted = nil
+                        }
+                    }
                 }
                 if axis == .horizontal, let from = dragFrom {
                     let raw = from - t.width / g.step
@@ -277,13 +338,16 @@ struct TabSwitcher: View {
                     withAnimation(Fling.release(from: position, to: target, speed: speed)) { position = target }
                 } else if axis == .vertical, let id = lifted, let tab = cards.first(where: { $0.id == id }) {
                     let away = value.translation.height < -110 || value.predictedEndTranslation.height < -320
-                    if away {
+                    if away && abs(value.translation.height) > abs(value.translation.width) {
                         // The rest of the deck closes the gap the moment it's
                         // let go, while the thrown card is still on its way up.
                         Haptics.toss()
                         close(tab)
                     } else {
-                        withAnimation(Self.snap) { lift = 0 }
+                        withAnimation(Self.snap) {
+                            lift = 0
+                            position = max(0, min(position.rounded(), CGFloat(cards.count - 1)))
+                        }
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if lift == 0 { lifted = nil } }
                     }
                 }
@@ -317,12 +381,14 @@ struct TabSwitcher: View {
     }
 
     private func showPeek(_ tab: Tab) {
-        if tab.incognito && IncognitoLock.shared.locked { return }
+        if tab.incognito && lock.hiding { return }
         Haptics.tap()
-        let page = PageSummary(url: tab.url ?? URL(string: "about:blank")!, title: tab.shownTitle)
+        let page = PageSummary(url: tab.url ?? URL(string: "about:blank")!, title: tab.shownTitle, incognito: tab.incognito)
         if tab.isBuilt {
             Task {
-                if let text = await tab.readable() {
+                let text = await tab.readable()
+                guard peek === page, !tab.incognito || !lock.hiding else { return }
+                if let text {
                     page.read(text: text.text, title: text.title)
                 } else if let url = tab.url {
                     page.read(url, store: tabs.store(for: tab))
@@ -347,7 +413,7 @@ struct TabSwitcher: View {
 
     @ViewBuilder
     private var peekView: some View {
-        if let page = peek, let tab = peeked {
+        if let page = peek, let tab = peeked, !tab.incognito || !lock.hiding {
             ZStack(alignment: .bottom) {
                 Color.black.opacity(0.55)
                     .ignoresSafeArea()
@@ -393,11 +459,8 @@ struct TabSwitcher: View {
 
     /// The topmost card under a point: the deck's right cards lie over its left.
     private func cardAt(_ point: CGPoint, g: Deck, cards: [Tab]) -> Tab? {
-        for (index, tab) in cards.enumerated().reversed() {
-            let frame = g.card(CGFloat(index) - position).insetBy(dx: 0, dy: -28)
-            if frame.contains(point) { return tab }
-        }
-        return nil
+        guard let index = g.hit(point, position: presentation.index, count: cards.count) else { return nil }
+        return cards[index]
     }
 
     // MARK: - around the deck
@@ -468,8 +531,32 @@ struct TabSwitcher: View {
     }
 }
 
+/// A non-observable sample for gesture handlers. Updating it on each
+/// animation frame must not invalidate the parent or restart its spring.
+private final class DeckPresentation {
+    var index: CGFloat = 0
+}
+
+/// Interpolate the deck index so every card follows the same spacing
+/// and scale rules during a fling as it does under the finger.
+private struct DeckMotion<Content: View>: View, Animatable {
+    var position: CGFloat
+    let presentation: DeckPresentation
+    let content: (CGFloat) -> Content
+
+    var animatableData: CGFloat {
+        get { position }
+        set { position = newValue }
+    }
+
+    var body: some View {
+        let _ = presentation.index = position
+        content(position)
+    }
+}
+
 /// The deck's measures, from the screen's.
-private struct Deck {
+struct Deck {
     let W: CGFloat
     let H: CGFloat
     let top: CGFloat
@@ -497,6 +584,13 @@ private struct Deck {
         if d >= 0 { return base + d * step }
         if d >= -1 { return base + d * W * 0.16 }
         return base - W * 0.16 + (d + 1) * W * 0.05
+    }
+
+    func hit(_ point: CGPoint, position: CGFloat, count: Int) -> Int? {
+        (0..<count).reversed().first { index in
+            let distance = CGFloat(index) - position
+            return distance >= -4 && card(distance).insetBy(dx: 0, dy: -28).contains(point)
+        }
     }
 
     /// Cards behind are a little smaller and darker.
@@ -547,7 +641,7 @@ private struct DeckCard: View {
                     .padding(.top, top)
             } else {
                 VStack(spacing: 10) {
-                    SiteMark(host: tab.host, size: 36)
+                    SiteMark(host: tab.incognito ? nil : tab.host, size: 36)
                     Text(Address.shown(tab.url))
                         .font(Q.footnote)
                         .foregroundStyle(Q.muted)
@@ -591,7 +685,7 @@ private struct DeckHeader: View {
             if tab.incognito {
                 Image(systemName: "eyeglasses").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.6))
             }
-            if !(tab.incognito && lock.hiding) { SiteMark(host: tab.host, size: 18) }
+            if !(tab.incognito && lock.hiding) { SiteMark(host: tab.incognito ? nil : tab.host, size: 18) }
             Text(tab.incognito && lock.hiding ? "Incognito" : tab.deckTitle)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.white.opacity(0.92))

@@ -10,7 +10,7 @@ enum Panel: Equatable {
 }
 
 enum SheetKind: String, Identifiable {
-    case site, settings, spaces, reader, downloads, archive, closed, ask
+    case site, settings, spaces, reader, downloads, archive, closed, ask, grid, bookmark, bookmarks, history
     var id: String { rawValue }
 }
 
@@ -86,11 +86,14 @@ final class Browser: ObservableObject {
 
     /// Typed words or an address, in the tab in front or a new one.
     func go(_ typed: String, incognito: Bool, newTab: Bool) {
-        guard let url = AppSettings.shared.destination(for: typed) else { return }
+        guard let url = AppSettings.shared.destination(for: typed, incognito: incognito) else { return }
         go(url, incognito: incognito, newTab: newTab)
     }
 
     func go(_ url: URL, incognito: Bool = false, newTab: Bool = true) {
+        sheet = nil
+        previewing = nil
+        spacesOpen = false
         if newTab || tabs.current == nil || tabs.current?.incognito != incognito {
             tabs.open(url, incognito: incognito)
         } else {
@@ -143,12 +146,13 @@ final class Browser: ObservableObject {
     func showSwitcher() {
         // A picture taken since the page last moved: straight in. Else a
         // new one first, so the page shrinks into a card that matches it.
-        if tabs.current?.pictureIsFresh ?? true {
+        guard let tab = tabs.current, !tab.pictureIsFresh else {
             panel = .switcher
             return
         }
         Task {
-            await tabs.current?.snapshot()
+            await tab.snapshot()
+            guard tabs.current === tab, panel == .none, sheet == nil, !spacesOpen else { return }
             panel = .switcher
         }
     }
@@ -296,6 +300,13 @@ struct BrowserView: View {
                     .presentationDetents([.medium, .large])
                     .presentationCornerRadius(28)
             case .settings: SettingsView()
+            case .grid: TabGrid()
+            case .history: NavigationStack { HistoryLibrary() }
+            case .bookmarks: NavigationStack { BookmarkLibrary() }
+            case .bookmark:
+                if let tab = tabs.current, let url = tab.url {
+                    BookmarkEditor(draft: BookmarkDraft.page(url, title: tab.shownTitle))
+                }
             case .spaces: EmptyView()
             case .reader: ReaderSheet(article: browser.reader)
             case .downloads: NavigationStack { DownloadsView() }

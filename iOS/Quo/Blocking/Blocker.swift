@@ -251,12 +251,28 @@ final class Blocker: ObservableObject {
         "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id", "s_cid", "mkt_tok",
     ]
 
+    /// Never rebuild form submissions, popups or requests with a body.
+    static func cleanedNavigation(_ request: URLRequest) -> (URLRequest, Int)? {
+        guard request.httpMethod == "GET", request.httpBody == nil, request.httpBodyStream == nil,
+              let url = request.url, ["https", "http"].contains(url.scheme?.lowercased()),
+              let (clean, count) = scrub(url) else { return nil }
+        var result = request
+        result.url = clean
+        return (result, count)
+    }
+
     /// An address without them, and how many were taken out.
     static func scrub(_ url: URL) -> (URL, Int)? {
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), let items = parts.queryItems else { return nil }
-        let kept = items.filter { !clickIDs.contains($0.name.lowercased()) }
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let query = parts.percentEncodedQuery else { return nil }
+        // Preserve byte-for-byte encoding and order for all other fields.
+        let items = query.split(separator: "&", omittingEmptySubsequences: false)
+        let kept = items.filter { item in
+            let name = String(item.prefix { $0 != "=" })
+            return !clickIDs.contains((name.removingPercentEncoding ?? name).lowercased())
+        }
         guard kept.count < items.count else { return nil }
-        parts.queryItems = kept.isEmpty ? nil : kept
+        parts.percentEncodedQuery = kept.isEmpty ? nil : kept.joined(separator: "&")
         guard let clean = parts.url else { return nil }
         return (clean, items.count - kept.count)
     }

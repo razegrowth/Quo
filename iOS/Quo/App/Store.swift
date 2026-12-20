@@ -135,12 +135,12 @@ final class AppSettings: ObservableObject {
     }
 
     /// The address for typed words: a URL as it is, else a search.
-    func destination(for typed: String) -> URL? {
+    func destination(for typed: String, incognito: Bool = false) -> URL? {
         let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         if let url = Address.url(text) { return url }
         // A site's name, or a question for the answer engine (Routing).
-        if let site = MainActor.assumeIsolated({ Routing.site(for: text) }) { return site }
+        if let site = MainActor.assumeIsolated({ Routing.site(for: text, incognito: incognito) }) { return site }
         if Routing.isQuestion(text), let answers = MainActor.assumeIsolated({ Routing.answerEngine }),
            let url = Routing.url(answers, asking: text) { return url }
         return searchURL(text)
@@ -208,21 +208,35 @@ enum Address {
         if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("about:") {
             return URL(string: text)
         }
-        if lower.hasPrefix("localhost") || isIP(lower) {
-            return URL(string: "http://" + text)
+        // Parse the authority separately so a port, query or fragment
+        // doesn't send an address to the search engine.
+        guard var parts = URLComponents(string: "https://" + text),
+              parts.user == nil, parts.password == nil,
+              let host = parts.host?.lowercased(), !host.isEmpty,
+              parts.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        let ipv4 = labels.count == 4 && labels.allSatisfy {
+            $0.allSatisfy(\.isNumber) && Int($0).map { (0...255).contains($0) } == true
         }
-        // Something.tld, with a tld of letters.
-        let host = lower.split(separator: "/", maxSplits: 1).first.map(String.init) ?? lower
-        let parts = host.split(separator: ".")
-        guard parts.count >= 2, let tld = parts.last, tld.count >= 2, tld.allSatisfy(\.isLetter),
-              parts.allSatisfy({ !$0.isEmpty }) else { return nil }
-        return URL(string: "https://" + text)
+        if host == "localhost" || ipv4 || host.hasPrefix("[") {
+            parts.scheme = "http"
+        } else {
+            guard labels.count >= 2, let tld = labels.last, tld.count >= 2,
+                  tld.allSatisfy(\.isLetter) || tld.hasPrefix("xn--"),
+                  labels.allSatisfy({ !$0.isEmpty }) else { return nil }
+        }
+        return parts.url
     }
 
-    private static func isIP(_ text: String) -> Bool {
-        let host = text.split(separator: "/").first.map { $0.split(separator: ":").first.map(String.init) ?? "" } ?? ""
-        let parts = host.split(separator: ".")
-        return parts.count == 4 && parts.allSatisfy { Int($0).map { (0...255).contains($0) } ?? false }
+    /// Preserve case and encoding outside the host. Treat an omitted
+    /// root slash as equivalent, but keep trailing slashes on paths.
+    static func pageKey(_ url: URL) -> String {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let host = parts.host else { return url.absoluteString }
+        parts.host = host.lowercased()
+        parts.scheme = parts.scheme?.lowercased()
+        if parts.path.isEmpty { parts.path = "/" }
+        return parts.string ?? url.absoluteString
     }
 
     /// A host without www., for showing.

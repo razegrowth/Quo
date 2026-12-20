@@ -119,7 +119,7 @@ struct AskPageSheet: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            SiteMark(host: ask.site, size: 22)
+            SiteMark(host: tab.incognito ? nil : ask.site, size: 22)
             VStack(alignment: .leading, spacing: 2) {
                 Text(ask.title).font(Q.bodyEmphasis).foregroundStyle(Q.ink).lineLimit(2)
                 Label("Answered on this iPhone", systemImage: "apple.intelligence")

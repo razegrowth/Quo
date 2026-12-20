@@ -17,5 +17,7 @@
 	<string>Production</string>
 	<key>aps-environment</key>
 	<string>development</string>
+	<key>com.apple.developer.web-browser</key>
+	<true/>
 </dict>
 </plist>

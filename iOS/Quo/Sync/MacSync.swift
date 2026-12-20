@@ -11,7 +11,7 @@ import UIKit
 //
 // What the iPhone takes: the spaces, pins and bookmarks of the Personal
 // profile, the Mac's search engine, and each Mac's open tabs. What it gives:
-// its own pins, and its own open tabs (never incognito ones). Open tabs are
+// its own pins, bookmarks, and open tabs (never incognito ones). Open tabs are
 // never merged: each device hands over its own (SyncTabs.swift, built here
 // from the Mac's sources too). It never writes the Mac's settings.
 //
@@ -61,14 +61,16 @@ final class MacSync: ObservableObject {
     @Published var on: Bool {
         didSet {
             UserDefaults.standard.set(on, forKey: "sync.on")
-            if on { pass() } else { withdrawTabs(); withdrawHistory() }
+            guard on != oldValue else { return }
+            settingsChanged(withdraw: on ? [] : [Self.tabsScope, Self.historyScope])
         }
     }
     /// History handed between this iPhone and your Macs, while sync is on.
     @Published var syncsHistory: Bool {
         didSet {
             UserDefaults.standard.set(syncsHistory, forKey: "sync.history")
-            if syncsHistory { pass() } else { withdrawHistory() }
+            guard syncsHistory != oldValue else { return }
+            settingsChanged(withdraw: syncsHistory ? [] : [Self.historyScope])
         }
     }
 
@@ -99,7 +101,8 @@ final class MacSync: ObservableObject {
     private var going = false
     private var tabsSoon: DispatchWorkItem?
 
-    private init() {
+    init(backend: SyncBackend? = nil) {
+        self.backend = backend
         UserDefaults.standard.register(defaults: ["sync.on": true, "sync.history": true])
         on = UserDefaults.standard.bool(forKey: "sync.on")
         syncsHistory = UserDefaults.standard.bool(forKey: "sync.history")
@@ -131,12 +134,25 @@ final class MacSync: ObservableObject {
         return MacSync.cloudKitBuilt ? "iCloud" : "Not available in this build"
     }
 
-    var available: Bool { MacSync.standIn != nil || MacSync.cloudKitBuilt }
+    var available: Bool { backend != nil || MacSync.standIn != nil || MacSync.cloudKitBuilt }
 
     private func makeBackend() -> SyncBackend? {
         if let folder = MacSync.standIn { return FolderBackend(folder: folder) }
         if MacSync.cloudKitBuilt { return CloudBackend() }
         return nil
+    }
+
+    // Withdraw through the same serialized queue as writes. A save already
+    // accepted by CloudKit can finish after the switch is turned off.
+    private var generation = 0
+    private var withdrawals = Set(UserDefaults.standard.stringArray(forKey: "sync.withdrawals") ?? []) {
+        didSet { UserDefaults.standard.set(Array(withdrawals), forKey: "sync.withdrawals") }
+    }
+
+    private func settingsChanged(withdraw scopes: [String]) {
+        generation += 1
+        withdrawals.formUnion(scopes)
+        pass()
     }
 
     // MARK: - a pass
@@ -152,7 +168,7 @@ final class MacSync: ObservableObject {
     /// it, and write this iPhone's file where it says something new.
     func pass() {
         guard !running else { again = true; return }
-        guard on, available else {
+        guard available, on || !withdrawals.isEmpty else {
             // Off: what's here is still merged with what was made here.
             settleLocally()
             return
@@ -160,6 +176,7 @@ final class MacSync: ObservableObject {
         if backend == nil { backend = makeBackend() }
         guard let backend else { return }
         running = true
+        let started = generation
         Task { @MainActor in
             defer {
                 running = false
@@ -167,11 +184,33 @@ final class MacSync: ObservableObject {
             }
             do {
                 let account = try await backend.prepare()
+                guard started == generation else { return }
                 let before = UserDefaults.standard.string(forKey: "sync.account")
                 if before != nil, before != account { forgetFetched() }
                 UserDefaults.standard.set(account, forKey: "sync.account")
+                var withdrawalError: Error?
+                for scope in withdrawals.sorted() {
+                    guard started == generation else { return }
+                    let name = SyncRecord.name(scope: scope, device: device)
+                    do {
+                        try await backend.delete(name)
+                        files[name] = nil
+                        keepFetched()
+                        withdrawals.remove(scope)
+                    } catch {
+                        withdrawalError = error
+                    }
+                }
+                guard started == generation else { return }
+                if let withdrawalError { throw withdrawalError }
+                guard on else {
+                    problem = nil
+                    settleLocally()
+                    return
+                }
                 var more = true
                 while more {
+                    guard started == generation else { return }
                     let changes: (changed: [String: SyncFile], deleted: [String], token: Data?, more: Bool, complete: Bool)
                     do {
                         changes = try await backend.fetch(since: token)
@@ -180,6 +219,7 @@ final class MacSync: ObservableObject {
                         files = [:]
                         continue
                     }
+                    guard started == generation else { return }
                     if changes.complete { files = [:] }
                     files.merge(changes.changed) { $1 }
                     for name in changes.deleted { files[name] = nil }
@@ -210,8 +250,11 @@ final class MacSync: ObservableObject {
                     problem = MacSync.describe(error)
                 }
             }
+            guard started == generation else { return }
             await publishTabs(with: backend, now: now)
+            guard started == generation else { return }
             await passHistory(with: backend, now: now)
+            guard started == generation else { return }
             openArrived(now: now)
             macs = Array(Set(files.values.filter { $0.device != device }.map { $0.name ?? "A Mac" })).sorted()
             readSettings()
@@ -293,16 +336,6 @@ final class MacSync: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
     }
 
-    /// Sync history turned off: this iPhone's history leaves iCloud. What
-    /// it took from the others stays, as theirs did.
-    private func withdrawHistory() {
-        let name = SyncRecord.name(scope: MacSync.historyScope, device: device)
-        guard files[name] != nil, let backend = backend ?? makeBackend() else { return }
-        files[name] = nil
-        keepFetched()
-        Task { @MainActor in try? await backend.delete(name) }
-    }
-
     // MARK: - sending a page
 
     /// A page sent to a Mac: in this iPhone's own file, written now, for
@@ -348,28 +381,22 @@ final class MacSync: ObservableObject {
         guard on, available else { return }
         going = true
         tabsSoon?.cancel()
-        var task = UIBackgroundTaskIdentifier.invalid
-        task = UIApplication.shared.beginBackgroundTask(withName: "Quo tabs") {
-            UIApplication.shared.endBackgroundTask(task)
-        }
+        let task = BackgroundPass()
+        task.id = UIApplication.shared.beginBackgroundTask(withName: "Quo tabs") { task.end() }
         pass()
         Task { @MainActor in
-            while running { try? await Task.sleep(for: .milliseconds(200)) }
-            UIApplication.shared.endBackgroundTask(task)
+            while running && task.id != .invalid { try? await Task.sleep(for: .milliseconds(200)) }
+            task.end()
         }
     }
 
-    /// Sync turned off: this iPhone's tabs leave iCloud, so a Mac doesn't
-    /// go on showing them. Its pins stay, as they were given.
-    private func withdrawTabs() {
-        let name = SyncRecord.name(scope: MacSync.tabsScope, device: device)
-        guard files[name] != nil, let backend = backend ?? makeBackend() else { backend = nil; return }
-        files[name] = nil
-        keepFetched()
-        rebuild()
-        Task { @MainActor in
-            try? await backend.delete(name)
-            self.backend = nil
+    @MainActor private final class BackgroundPass {
+        var id = UIBackgroundTaskIdentifier.invalid
+        func end() {
+            guard id != .invalid else { return }
+            let active = id
+            id = .invalid
+            UIApplication.shared.endBackgroundTask(active)
         }
     }
 
@@ -381,8 +408,16 @@ final class MacSync: ObservableObject {
         var current = SyncMerge.live(state ?? [:])
         for (key, value) in edits[scope] ?? [:] { current[key] = value }
         let theirs = files.values.filter { $0.scope == scope && $0.device != device }.map(\.items)
-        let merged = SyncMerge.pass(current: current, base: state, theirs: theirs, device: device, now: now,
+        var merged = SyncMerge.pass(current: current, base: state, theirs: theirs, device: device, now: now,
                                     understood: SyncItems.understood)
+        // The shared merger protects against accidental whole-library loss.
+        // An explicit folder deletion can intentionally remove the last tree.
+        let clock = max(now, (state?.values.map(\.t).max() ?? 0) + 0.001)
+        for (key, value) in edits[scope] ?? [:] where value == nil && key.hasPrefix("bm:") {
+            if let old = state?[key], merged[key] == old {
+                merged[key] = SyncEntry(v: nil, t: clock, d: device)
+            }
+        }
         Store.write(merged, stateName)
         edits[scope] = nil
         Store.write(edits, "sync-edits.json")
@@ -440,16 +475,8 @@ final class MacSync: ObservableObject {
     func pins(in space: UUID) -> [PinDef] { (pinsBySpace[space] ?? []) + sharedPins }
 
     func pin(for url: URL) -> PinDef? {
-        let wanted = MacSync.bare(url.absoluteString)
-        return pins(in: currentSpaceID).first { MacSync.bare($0.home) == wanted }
-    }
-
-    static func bare(_ text: String) -> String {
-        var text = text.lowercased()
-        for prefix in ["https://", "http://"] where text.hasPrefix(prefix) { text.removeFirst(prefix.count) }
-        if text.hasPrefix("www.") { text.removeFirst(4) }
-        while text.hasSuffix("/") { text.removeLast() }
-        return text
+        let wanted = Address.pageKey(url)
+        return pins(in: currentSpaceID).first { URL(string: $0.home).map(Address.pageKey) == wanted }
     }
 
     // MARK: - made here
@@ -478,6 +505,18 @@ final class MacSync: ObservableObject {
         let order = list.map(\.id.uuidString).filter { $0 != pin.id.uuidString }
         change[SyncItems.pinOrder(space)] = order.isEmpty ? .some(nil) : SyncMerge.text(order)
         edit(change)
+    }
+
+    func applyBookmark(_ draft: BookmarkDraft, deleting: Bool = false) -> Bool {
+        guard let next = BookmarkTree.applying(draft, to: bookmarks, deleting: deleting) else { return false }
+        let before = SyncItems.bookmarks(bookmarks)
+        let after = SyncItems.bookmarks(next)
+        var change: [String: String?] = [:]
+        for key in Set(before.keys).union(after.keys) where before[key] != after[key] {
+            change[key] = .some(after[key])
+        }
+        if !change.isEmpty { edit(change) }
+        return true
     }
 
     private func edit(_ change: [String: String?]) {
@@ -581,10 +620,16 @@ final class CloudBackend: SyncBackend {
         let changes = try await database.recordZoneChanges(inZoneWith: zone, since: since)
         var changed: [String: SyncFile] = [:]
         for (id, result) in changes.modificationResultsByID {
-            guard case .success(let modification) = result, let file = SyncRecord.file(from: modification.record) else { continue }
+            // Do not checkpoint a partial page. Retrying with the previous
+            // token must request the failed modification again.
+            let modification = try result.get()
+            guard modification.record.recordType == SyncRecord.type else { continue }
+            guard let file = SyncRecord.file(from: modification.record) else {
+                throw CKError(.partialFailure)
+            }
             changed[id.recordName] = file
         }
-        let next = try? NSKeyedArchiver.archivedData(withRootObject: changes.changeToken, requiringSecureCoding: true)
+        let next = try NSKeyedArchiver.archivedData(withRootObject: changes.changeToken, requiringSecureCoding: true)
         return (changed, changes.deletions.map(\.recordID.recordName), next, changes.moreComing, since == nil)
     }
 
@@ -646,6 +691,7 @@ final class FolderBackend: SyncBackend {
     }
 
     func delete(_ name: String) async throws {
-        try? FileManager.default.removeItem(at: folder.appendingPathComponent(name + ".record"))
+        do { try FileManager.default.removeItem(at: folder.appendingPathComponent(name + ".record")) }
+        catch CocoaError.fileNoSuchFile { }
     }
 }

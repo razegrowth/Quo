@@ -11,8 +11,8 @@ settings:
     SWIFT_VERSION: "5.0"
     DEVELOPMENT_TEAM: 8B6VFDJHA2
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "1.0.1"
-    CURRENT_PROJECT_VERSION: "15"
+    MARKETING_VERSION: "1.0.2"
+    CURRENT_PROJECT_VERSION: "16"
     # YES where the build carries the iCloud entitlement (a device build
     # signed for the team); a simulator build without signing says NO and
     # reads a stand-in folder instead.
@@ -55,3 +55,24 @@ targets:
         Debug:
           SWIFT_OPTIMIZATION_LEVEL: "-O"
           SWIFT_COMPILATION_MODE: wholemodule
+  QuoTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [QuoTests]
+    dependencies:
+      - target: Quo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.edinabazi.quo.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Quo:
+    build:
+      targets:
+        Quo: all
+    test:
+      commandLineArguments:
+        "-privacy.telemetry NO": true
+      environmentVariables:
+        QUO_SKIP_ONBOARDING: "1"
+      targets: [QuoTests]

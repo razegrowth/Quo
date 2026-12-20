@@ -192,6 +192,16 @@ private struct SpacePage: View {
                         .padding(.horizontal, 22)
                         .padding(.vertical, 10)
                 }
+                Button { browser.sheet = .bookmarks } label: {
+                    HStack {
+                        Text("Bookmarks").font(Q.bodyEmphasis)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption.bold())
+                    }
+                    .foregroundStyle(Q.muted)
+                    .padding(.horizontal, 22).frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }.buttonStyle(PressStyle())
                 ForEach(sync.bookmarks) { mark in
                     BookmarkRows(mark: mark, depth: 0, open: $open, browser: browser)
                 }

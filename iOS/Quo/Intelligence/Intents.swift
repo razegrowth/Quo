@@ -19,7 +19,7 @@ struct SummarisePageIntent: AppIntent {
             return .result(value: "", dialog: "Summaries need Apple Intelligence, turned on in Settings.")
         }
         guard let tab = Tabs.shared.current ?? Tabs.shared.regular.max(by: { $0.lastActive < $1.lastActive }),
-              let url = tab.url else {
+              !tab.incognito, let url = tab.url else {
             return .result(value: "", dialog: "There\u{2019}s no page open in Quo.")
         }
         let host = tab.host ?? ""
@@ -28,7 +28,7 @@ struct SummarisePageIntent: AppIntent {
             title = page.title
             text = page.text
         } else {
-            let read = await PageReader.readForSummary(url, store: tab.incognito ? nil : Tabs.shared.store(for: tab))
+            let read = await PageReader.readForSummary(url, store: Tabs.shared.store(for: tab))
             title = read.title ?? title
             text = read.text
         }

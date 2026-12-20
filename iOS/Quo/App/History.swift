@@ -89,6 +89,15 @@ final class History: ObservableObject {
         return found
     }
 
+    func remove(_ visit: Visit) {
+        guard let index = visits.firstIndex(where: { $0.id == visit.id }) else { return }
+        let removed = visits.remove(at: index)
+        var next = forgets
+        next.pages[removed.url] = max(removed.last.timeIntervalSince1970, Date().timeIntervalSince1970)
+        forget(next)
+        save()
+    }
+
     func clear() {
         Meaning.shared.forget()
         visits = []

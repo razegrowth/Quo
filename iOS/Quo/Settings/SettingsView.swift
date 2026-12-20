@@ -13,29 +13,46 @@ struct SettingsView: View {
     @State private var homeScreen = false
     @State private var showDownloads = false
     @State private var showArchive = false
+    @State private var showHistory = false
+    @State private var showBookmarks = false
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    HStack(spacing: 10) {
-                        Button { showDownloads = true } label: { pill("folder", "Downloads") }
-                            .buttonStyle(PressStyle())
-                            .accessibilityIdentifier("settings.downloads")
-                        Button { showArchive = true } label: { pill("archivebox", "Archive") }
-                            .buttonStyle(PressStyle())
-                            .accessibilityIdentifier("settings.archive")
+                    VStack(spacing: 10) {
+                        HStack(spacing: 10) {
+                            Button { showHistory = true } label: { pill("clock", "History") }
+                                .buttonStyle(PressStyle())
+                            Button { showBookmarks = true } label: { pill("bookmark", "Bookmarks") }
+                                .buttonStyle(PressStyle())
+                        }
+                        HStack(spacing: 10) {
+                            Button { showDownloads = true } label: { pill("folder", "Downloads") }
+                                .buttonStyle(PressStyle())
+                                .accessibilityIdentifier("settings.downloads")
+                            Button { showArchive = true } label: { pill("archivebox", "Archive") }
+                                .buttonStyle(PressStyle())
+                                .accessibilityIdentifier("settings.archive")
+                        }
                     }
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                 }
 
                 Section {
+                    NavigationLink { WebsiteDataView() } label: { label("externaldrive", "Website data") }
                     NavigationLink { GlobalSiteSettingsView() } label: { label("globe", "Global site settings") }
                 }
 
                 Section {
-                    Button { open(UIApplication.openSettingsURLString) } label: {
+                    Button {
+                        if #available(iOS 18.3, *) {
+                            open(UIApplication.openDefaultApplicationsSettingsURLString)
+                        } else {
+                            open(UIApplication.openSettingsURLString)
+                        }
+                    } label: {
                         HStack { label("checkmark.seal", "Set Quo as default browser"); Spacer(); chevron }
                     }
                     NavigationLink { AppIconView() } label: { label("app.badge.checkmark", "Change app icon") }
@@ -127,6 +144,8 @@ struct SettingsView: View {
                 Text("History, closed tabs and site data from then: those sites sign you out. Everything also closes your tabs.")
             }
             .navigationDestination(isPresented: $showDownloads) { DownloadsView() }
+            .navigationDestination(isPresented: $showHistory) { HistoryLibrary() }
+            .navigationDestination(isPresented: $showBookmarks) { BookmarkLibrary() }
             .navigationDestination(isPresented: $showArchive) { ArchiveView() }
             .fullScreenCover(isPresented: $onboarding) { OnboardingView { onboarding = false } }
             .sheet(isPresented: $homeScreen) { HomeScreenGuide().presentationDetents([.medium]) }
@@ -525,7 +544,8 @@ struct DownloadsView: View {
                 ForEach(downloads.items) { item in
                     DownloadRow(item: item) {
                         if item.done, let file = item.file { previewing = file }
-                        else if item.failed { downloads.retry(item) }
+                        else if item.paused || item.failed { downloads.retry(item) }
+                        else if item.retryable { downloads.pause(item) }
                     }
                     .swipeActions {
                         Button(item.running ? "Cancel" : "Delete", role: .destructive) { downloads.remove(item) }
@@ -535,8 +555,12 @@ struct DownloadsView: View {
                             Button { previewing = file } label: { Label("Open", systemImage: "eye") }
                             ShareLink(item: file) { Label("Share\u{2026}", systemImage: "square.and.arrow.up") }
                         }
-                        if item.failed, item.source != nil {
-                            Button { downloads.retry(item) } label: { Label("Try Again", systemImage: "arrow.clockwise") }
+                        if item.running && item.retryable {
+                            Button("Pause", systemImage: "pause") { downloads.pause(item) }.disabled(item.pausing)
+                        } else if !item.done && (item.retryable || item.resumable) {
+                            Button(item.resumable ? "Resume" : "Restart", systemImage: item.resumable ? "play" : "arrow.clockwise") {
+                                downloads.retry(item)
+                            }
                         }
                         if let source = item.source {
                             Button { UIPasteboard.general.url = source } label: { Label("Copy Address", systemImage: "link") }
@@ -551,7 +575,7 @@ struct DownloadsView: View {
                     Text("Also in the Files app, under On My iPhone \u{203A} Quo \u{203A} Downloads.")
                 }
             }
-            if downloads.items.contains(where: { !$0.running }) {
+            if downloads.items.contains(where: { $0.done || $0.failed }) {
                 Section {
                     Button("Clear Downloads", role: .destructive) { clearing = true }
                         .accessibilityIdentifier("downloads.clear")
@@ -562,7 +586,7 @@ struct DownloadsView: View {
         .navigationTitle("Downloads")
         .navigationBarTitleDisplayMode(.inline)
         .quickLookPreview($previewing, in: downloads.finishedFiles)
-        .confirmationDialog("The files are deleted from this iPhone.", isPresented: $clearing, titleVisibility: .visible) {
+        .confirmationDialog("Finished and failed downloads will be deleted from this iPhone. Paused downloads will stay.", isPresented: $clearing, titleVisibility: .visible) {
             Button("Delete Downloads", role: .destructive) { downloads.clear() }
         }
     }
@@ -593,7 +617,7 @@ private struct DownloadRow: View {
                             ProgressView(value: 0).progressViewStyle(.linear).tint(Q.ink).opacity(0.4)
                         }
                     }
-                    Text(item.failed && item.source != nil ? "Didn\u{2019}t finish \u{00B7} Tap to try again" : item.detail)
+                    Text(item.failed && item.retryable && !item.resumable ? "Didn\u{2019}t finish \u{00B7} Tap to try again" : item.detail)
                         .font(Q.footnote)
                         .foregroundStyle(Q.muted)
                         .monospacedDigit()
@@ -620,15 +644,24 @@ private struct DownloadRow: View {
                     }
                 }
                 Spacer(minLength: 0)
+                if !item.done && (item.retryable || item.resumable) {
+                    Image(systemName: item.running ? "pause.fill" : item.resumable ? "play.fill" : "arrow.clockwise")
+                        .font(.subheadline.weight(.medium)).frame(width: 36, height: 36)
+                        .background(Q.tile, in: Circle())
+                        .contentTransition(.symbolEffect(.replace))
+                        .accessibilityLabel(item.running ? "Pause" : item.resumable ? "Resume" : "Restart")
+                }
             }
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(item.pausing)
         .accessibilityIdentifier("download.\(item.name)")
     }
 
     private var symbol: String {
+        if item.paused || item.resumable { return "pause.circle" }
         if item.failed { return "exclamationmark.circle" }
         if item.running { return "arrow.down.circle" }
         switch (item.name as NSString).pathExtension.lowercased() {

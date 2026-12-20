@@ -24,12 +24,12 @@ enum Routing {
     ]
 
     /// The site a single typed word names, or nil.
-    static func site(for typed: String) -> URL? {
+    static func site(for typed: String, incognito: Bool = false) -> URL? {
         let word = typed.trimmingCharacters(in: .whitespaces).lowercased()
         guard word.count >= 3, word.count <= 30, !word.contains(" "), !word.contains("."),
               word.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return nil }
         // A site you've been to, the most visited first.
-        let visited = History.shared.visits
+        let visited = (incognito ? [] : History.shared.visits)
             .filter { visit in
                 guard let host = URL(string: visit.url)?.host()?.lowercased() else { return false }
                 let bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
