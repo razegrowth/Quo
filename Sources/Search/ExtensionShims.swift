@@ -7439,7 +7439,7 @@ enum ExtensionAuth {
         let extensionID: String
         let abortOnLoad: Bool
         private var finish: ((Result<URL, Error>) -> Void)?
-        private var view: WKWebView?
+        private(set) var view: WKWebView?
         private var timer: Timer?
 
         init(extensionID: String, abortOnLoad: Bool, finish: @escaping (Result<URL, Error>) -> Void) {
@@ -7502,6 +7502,10 @@ enum ExtensionAuth {
             if let view {
                 view.navigationDelegate = nil
                 view.uiDelegate = nil
+                // Cancel now, but keep the page alive until WebKit returns from
+                // the delegate. Destroying it inside a failed provisional load
+                // can tear down the visited-link store during a process swap.
+                DispatchQueue.main.async { withExtendedLifetime(view) {} }
                 view.stopLoading()
             }
             view = nil

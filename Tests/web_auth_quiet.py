@@ -50,6 +50,13 @@ class Provider(BaseHTTPRequestHandler):
         if path == "/login":
             headers.append(("Set-Cookie", "lax=1; Path=/; Max-Age=600; SameSite=Lax"))
             body = "<!doctype html><title>signed in</title>"
+        elif path == "/broken":
+            # Cross-site redirect, then disconnect before any response headers.
+            status = 302
+            headers.append(("Location", f"http://127.0.0.1:{srv.server_port}/drop"))
+        elif path == "/drop":
+            self.close_connection = True
+            return
         elif path == "/now":
             status = 302
             headers.append(("Location", f"{back}?code=now&cookie={'lax' if 'lax=1' in seen[path] else 'none'}"))
@@ -142,6 +149,12 @@ def main():
         page = sv.cmd({"do": "ext-page", "id": ext["id"], "path": "page.html"})["id"]
         time.sleep(1.0)
         before = tabs()
+
+        for attempt in range(3):
+            seen.pop("/drop", None)
+            r = flow(page, {"url": f"{SITE}/broken", "interactive": False})
+            t.ok(f"quiet: failed provisional load {attempt + 1} ends the flow",
+                 "/drop" in seen and r and "Authorization page could not be loaded" in r.get("error", ""), r)
 
         r = flow(page, {"url": f"{SITE}/now", "interactive": False})
         print("  straight back:", r)

@@ -2,6 +2,10 @@
 
 Newest first. Each version starts with its own heading, `## 0.1.0 · 20 November 2026`, and the paragraphs under it. The first paragraph of the newest is the line under the version in Settings › About and the release's notes on GitHub; all of them are in Settings › About › What's New, above Search's own.
 
+## 1.0.15 · 20 December 2026
+
+Fixes a crash that could happen when an extension’s background sign-in timed out while your Mac woke from sleep.
+
 ## 1.0.14 · 18 December 2026
 
 NordPass opens again, and Quo handles slow-loading extensions and large spaces more smoothly.
