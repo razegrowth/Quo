@@ -52,6 +52,10 @@ struct SideBar: View {
 
     @State private var groupFrames: [UUID: GroupDropFrame] = [:]
     @State private var looseFrames = LooseFrames()
+    /// Which edge each row of a fold comes out from under (FoldMotion.swift):
+    /// the pin folders' lines, and the tab groups'.
+    @State private var pinSpans = FoldSpans()
+    @State private var groupSpans = FoldSpans()
 
     /// A tab carried over the pins, or a pin over the tabs, and where it
     /// would land (see PinDrop).
@@ -78,6 +82,8 @@ struct SideBar: View {
         /// The tab in front and the room when the rows last fitted in a
         /// room measured: the column on screen, a plain stack at its top.
         var fitted: (active: Tab.ID?, height: CGFloat)?
+        /// A look at whether they fit put off until a fold is over.
+        var waiting = false
     }
 
     /// A tab's line: taller with roomier tabs turned on.
@@ -471,6 +477,9 @@ struct SideBar: View {
                     // rows add up to decides at once, what they measure a
                     // frame later, the larger of the two winning.
                     .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+                    // A folder opening past the room, until the scroll takes
+                    // over (refit): not down over the foot.
+                    .clipShape(RoomFoot(cuts: fits && needed > room.height))
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                         room.height = $0
                         refit()
@@ -500,7 +509,23 @@ struct SideBar: View {
         let now = max(room.needed, room.drawn) <= room.height
         if now, room.height.isFinite { room.fitted = (browser.activeID, room.height) }
         if Store.testing { SideBar.measured = ["room": room.height, "needed": room.needed, "drawn": room.drawn, "fits": now ? 1 : 0] }
-        if fits != now { fits = now }
+        guard fits != now else { return }
+        // Not in the middle of a fold: the rows are other views in the
+        // scroll, and would be there at once rather than come out.
+        let left = max(pinSpans.movingUntil, groupSpans.movingUntil).timeIntervalSinceNow
+        if left > 0 {
+            guard !room.waiting else { return }
+            room.waiting = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + left + 0.02) {
+                room.waiting = false
+                refit()
+            }
+            return
+        }
+        // The same rows in the same place: nothing to fade between.
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { fits = now }
     }
 
     /// What the column last measured, for the bench (`columnscroll`). Test runs only.
@@ -870,11 +895,14 @@ struct SideBar: View {
             if case .folder = line { return heading + SideBar.gap }
             return rowHeight + SideBar.gap
         }
+        pinSpans.note(zip(lines, lineSteps).map { FoldSpans.Line(id: $0.id, step: $1) },
+                      folded: Set(browser.pinFolders.filter(\.collapsed).map(\.id)))
         let drop = folderDrop
         let move = folderMove
         let moveMark = Self.folderMoveMark(move, lines: lines)
         return VStack(spacing: SideBar.gap) {
             ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
+                Group {
                 switch line {
                 case .folder(let folder, let depth):
                     PinFolderHeading(browser: browser, prefs: prefs, folder: folder, depth: depth, compact: icons,
@@ -936,6 +964,8 @@ struct SideBar: View {
                                       land: { folderLand(tab, $0) }, faded: crossing?.tab == tab.id,
                                       scrollPort: scrollPort) { _ in })
                 }
+                }
+                .transition(.fold(line.id, in: pinSpans))
             }
         }
         .coordinateSpace(name: "listed")
@@ -1065,10 +1095,15 @@ struct SideBar: View {
     private var loose: some View {
         VStack(spacing: SideBar.gap) {
             if prefs.usesTabGroups {
-                ForEach(browser.shownGroupRows, id: \.group.id) { shown in
+                let heading = (icons ? GroupHeading.compactHeight : GroupHeading.height(prefs)) + SideBar.gap
+                let groups = notedGroups(heading: heading)
+                ForEach(groups, id: \.group.id) { shown in
                     GroupHeading(browser: browser, group: shown.group, dragSpace: "rows", compact: icons)
                         .padding(.leading, icons ? 0 : CGFloat(shown.depth) * GroupHeading.indent)
+                        .transition(.fold(shown.group.id, in: groupSpans))
+                    // A group inside a folded one goes with its rows whole.
                     groupRows(shown.group, members: shown.members, depth: shown.depth)
+                        .transition(.fold(shown.group.id, lead: heading, in: groupSpans))
                 }
             }
             // See the grid: the drag is measured in the column's space, not
@@ -1162,6 +1197,16 @@ struct SideBar: View {
                                        groups: browser.tabGroups, source: tab.id, vertical: true)
     }
 
+    /// The groups' rows, their lines noted for a fold (FoldSpans).
+    private func notedGroups(heading: CGFloat) -> [Browser.GroupRow] {
+        let rows = browser.shownGroupRows
+        groupSpans.note(rows.flatMap { row in
+            [FoldSpans.Line(id: row.group.id, step: heading)]
+                + zip(row.members, steps(row.members)).map { FoldSpans.Line(id: $0.id, step: $1) }
+        }, folded: Set(browser.tabGroups.filter(\.collapsed).map(\.id)))
+        return rows
+    }
+
     private func groupRows(_ group: TabGroup, members: [Tab], depth: Int) -> some View {
         let inset = icons ? 0 : 14 + CGFloat(depth) * GroupHeading.indent
         let memberSteps = steps(members)
@@ -1182,6 +1227,7 @@ struct SideBar: View {
                         browser.move(tab, within: group.id, to: $0)
                     })
                 }
+                .transition(.fold(tab.id, in: groupSpans))
             }
             // A pin carried over its heading goes in at the end.
             if crossing?.target == .group(group.id), let carried = crossingTab {
@@ -1691,6 +1737,17 @@ private struct RowKey: Equatable {
     let refusals: Int
     let putsAway: Bool
     let grouped: Bool
+}
+
+/// The room under the pins, its foot held or not: what runs past the sides
+/// and the top, as a row carried up over the pins, is never cut.
+private struct RoomFoot: Shape {
+    let cuts: Bool
+    func path(in rect: CGRect) -> Path {
+        let far: CGFloat = 20_000
+        return Path(CGRect(x: rect.minX - far, y: rect.minY - far, width: rect.width + 2 * far,
+                           height: far + (cuts ? rect.height : far)))
+    }
 }
 
 /// Lightweight child observer inside SideBar's ScrollViewReader that reacts

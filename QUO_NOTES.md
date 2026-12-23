@@ -2,6 +2,18 @@
 
 Newest first. Each version starts with its own heading, `## 0.1.0 · 20 November 2026`, and the paragraphs under it. The first paragraph of the newest is the line under the version in Settings › About and the release's notes on GitHub; all of them are in Settings › About › What's New, above Search's own.
 
+## 1.0.16 · 23 December 2026
+
+Moving over from Dia or Arc keeps your spaces as you had them, and folders in the sidebar open and close smoothly.
+
+Dia's spaces now arrive as spaces in Quo. Each keeps its name, history, bookmarks and the tabs open in it, in their groups. Before, they became separate profiles with none of their tabs. Dia encrypts its list of pinned and sleeping tabs, so those can't come over.
+
+Bringing Arc into a new Quo no longer leaves an empty Personal space in front of your own. Arc's first space takes its place.
+
+Tab groups and pinned folders slide open and closed in the sidebar instead of snapping. With Reduce Motion on, they still change at once.
+
+The window you see when you open Quo's download is now Quo's own.
+
 ## 1.0.15 · 20 December 2026
 
 Fixes a crash that could happen when an extension’s background sign-in timed out while your Mac woke from sleep.

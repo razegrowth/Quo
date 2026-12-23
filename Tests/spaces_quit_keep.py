@@ -76,7 +76,10 @@ def ids():
 
 def kept(name):
     """What a space's file holds: its groups by name, and the pages in each."""
-    shape = json.load(open(f"{sv.SUPPORT}/session-{ids()[name]}.json"))
+    # The first space's is session.json, as before there were spaces: Arc's
+    # first is made into it when nothing was in it.
+    id = ids()[name]
+    shape = sv.session(None if id == sv.FIRST_SPACE else id)
     groups = {g["id"]: g["name"] for g in shape.get("groups") or []}
     out = {}
     for e in shape["tabs"]:

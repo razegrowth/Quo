@@ -32,7 +32,8 @@ struct ImportPanel: View {
     /// Store extensions, fresh from the Chrome Web Store, each asked about.
     @State private var wantsExtensions = true
     /// Every profile of the browser into a profile of its own here, where
-    /// it has more than one (see takeProfiles).
+    /// it has more than one (see takeProfiles); Dia's, which are its spaces,
+    /// each into a space (see takeSpaces).
     @State private var wantsProfiles = true
     /// Safari's extensions, which can't come: named so one like each can be
     /// found (see safariAddons).
@@ -146,7 +147,7 @@ struct ImportPanel: View {
                         Pill(bringing ? "Bringing…" : "Bring them in", filled: true) { bring(from: source) }
                             .disabled(bringing || !(wantsPasswords || wantsBookmarks || wantsHistory || (wantsExtensions && !fresh(source).isEmpty)
                                                      || (wantsArc && arcCounts[key(source, profile(of: source))] != nil)
-                                                     || (wantsTabs && bringsTabs(source))))
+                                                     || (wantsTabs && bringsTabs(source)) || takesSpaces(source)))
                         if bringing { Ring(size: 10) }
                     }
                     Spacer(minLength: 8)
@@ -204,15 +205,21 @@ struct ImportPanel: View {
         wantsArc && source.sessionRepeatsSpaces && arcCounts[key(source, profile(of: source))] != nil
     }
 
+    /// Whether every one of its spaces comes, with the tabs open in it.
+    private func takesSpaces(_ source: ImportSource) -> Bool {
+        source.profilesAreSpaces && eachProfile(source)
+    }
+
     /// Whether the open tabs switch, on, would bring anything.
     private func bringsTabs(_ source: ImportSource) -> Bool {
-        (previews[key(source, profile(of: source))]?.session.tabs ?? 0) > 0 && !takesArc(source)
+        (previews[key(source, profile(of: source))]?.session.tabs ?? 0) > 0 && !takesArc(source) && !takesSpaces(source)
     }
 
     /// What the open tabs side of the import will do.
     private func tabsDetail(_ preview: ImportSource.Preview?, _ source: ImportSource) -> String {
         guard let session = preview?.session, session.tabs > 0 else { return "None open in \(source.name)" }
         if takesArc(source) { return "They come with Arc's spaces; turn those off to bring its open tabs instead" }
+        if takesSpaces(source) { return "They come with its spaces, each in its own" }
         func count(_ n: Int, _ one: String) -> String { n == 1 ? "1 \(one)" : "\(n.formatted()) \(one)s" }
         let tabs = session.found > session.tabs
             ? "The first \(session.tabs.formatted()) of \(session.found.formatted()) tabs" : count(session.tabs, "tab")
@@ -307,7 +314,18 @@ struct ImportPanel: View {
                 Line("Brought before", broughtBefore(record)) { EmptyView() }
                 Rule()
             }
-            if let choices = profiles[source.id], choices.count > 1 {
+            if let choices = profiles[source.id], choices.count > 1, source.profilesAreSpaces {
+                Line("Spaces", eachProfile(source)
+                     ? "\(ListFormatter.localizedString(byJoining: choices.map(\.name))) — each a space here with its own sign-ins and the tabs open in it, asleep. \(source.name) encrypts its list of pinned and sleeping tabs, so those stay behind"
+                     : "Into this window's profile: the one chosen below") {
+                    Switch(on: Binding(get: { wantsProfiles }, set: { on in
+                        wantsProfiles = on
+                        brought = nil
+                        count(source)
+                    }))
+                }
+                Rule()
+            } else if let choices = profiles[source.id], choices.count > 1 {
                 // Each of its profiles into one of its own here, or one of
                 // them (or all run together) into this window's.
                 Line("Profiles", eachProfile(source)
@@ -322,7 +340,7 @@ struct ImportPanel: View {
                 Rule()
             }
             if let choices = profiles[source.id], choices.count > 1, !eachProfile(source) {
-                Line("Profile") {
+                Line(source.profilesAreSpaces ? "Space" : "Profile") {
                     Picker("", selection: Binding(
                         get: { chosen[source.id] ?? usual[source.id] ?? "" },
                         set: { value in
@@ -335,7 +353,7 @@ struct ImportPanel: View {
                             Text(profile.id == usual[source.id] ? "Most recent: \(profile.name)" : profile.name).tag(profile.id)
                         }
                         Divider()
-                        Text("All profiles").tag("")
+                        Text(source.profilesAreSpaces ? "All spaces" : "All profiles").tag("")
                     }
                     .labelsHidden()
                     .pickerStyle(.menu)
@@ -483,7 +501,9 @@ struct ImportPanel: View {
         guard let preview = previews[key(source, profile(of: source))] else { return "Counting…" }
         func count(_ n: Int, _ one: String) -> String { n == 1 ? "1 \(one)" : "\(n.formatted()) \(one)s" }
         var parts: [String] = []
-        if let choices = profiles[source.id], choices.count > 1 { parts.append("\(choices.count) profiles") }
+        if let choices = profiles[source.id], choices.count > 1 {
+            parts.append("\(choices.count) \(source.profilesAreSpaces ? "spaces" : "profiles")")
+        }
         // What it has; a kind it has none of isn't worth a word.
         for (n, one) in [(preview.bookmarks, "bookmark"), (preview.places, "place"), (preview.passwords, "password")] where n > 0 {
             parts.append(count(n, one))
@@ -610,7 +630,15 @@ struct ImportPanel: View {
                 }
             }
         }
-        if eachProfile(source), marks || places {
+        if takesSpaces(source) {
+            // Its spaces, with everything that is in each.
+            group.enter()
+            browser.takeSpaces(from: source, bookmarks: marks, history: places, replacing: replaceBookmarks) { take in
+                marksLanded = take.bookmarks + take.already > 0
+                said[1] = Said(ok: !take.kept, text: Browser.said(take))
+                group.leave()
+            }
+        } else if eachProfile(source), marks || places {
             // Each profile into its own here: bookmarks and history together.
             group.enter()
             browser.takeProfiles(from: source, bookmarks: marks, history: places, replacing: replaceBookmarks) { takes in

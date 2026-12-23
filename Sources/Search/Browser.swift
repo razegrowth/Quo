@@ -3980,9 +3980,15 @@ final class Browser: NSObject, ObservableObject {
     func takeArc(_ sidebar: ArcSidebar, from source: ImportSource? = nil, profile: String? = nil)
         -> (spaces: Int, pins: Int, tabs: Int) {
         var made = 0, pins = 0, added = 0
-        // This profile's home as it was before: replaced by the spaces that
-        // come in, below, if nothing was ever put in it.
+        // This profile's home, if nothing was ever put in it and no space of
+        // Arc's has its name: the first new one that comes in becomes it, as
+        // in Arc, rather than standing beside a "Personal" nobody uses. Made
+        // into it, not put in its place: a home is never deleted, here or by
+        // sync on your other devices.
         let home = homeSpaceID
+        var spare: UUID? = isUntouched(home) && !sidebar.spaces.contains {
+            $0.profile == "Default" && $0.name.localizedCaseInsensitiveCompare(spaces.first { $0.id == home }?.name ?? "") == .orderedSame
+        } ? home : nil
         // Every address this brings in, for its icon below.
         var brought: [URL] = []
         var targets: [(id: UUID, space: ArcSidebar.Space?, profile: UUID)] = []
@@ -4007,12 +4013,21 @@ final class Browser: NSObject, ObservableObject {
         }
         if sidebar.spaces.count > 1 || (prefs.usesSpaces && !sidebar.spaces.isEmpty) {
             if !prefs.usesSpaces { prefs.usesSpaces = true }
-            var all = Spaces.read()
+            let before = Spaces.read()
+            var all = before
             for arc in sidebar.spaces {
                 let profile = profileFor[arc.profile] ?? profileID
                 let mine = all.filter { $0.profileID == profile }
                 if let same = mine.first(where: { $0.name.localizedCaseInsensitiveCompare(arc.name) == .orderedSame }) {
                     targets.append((same.id, arc, profile))
+                } else if profile == profileID, let at = all.firstIndex(where: { $0.id == spare }) {
+                    spare = nil
+                    all[at].name = arc.name
+                    all[at].colour = arc.colour
+                    all[at].icon = arc.symbol
+                    all[at].gradient = arc.gradient
+                    targets.append((home, arc, profile))
+                    made += 1
                 } else {
                     let space = Space(id: UUID(), name: arc.name, colour: arc.colour, icon: arc.symbol, sharesSignIns: true,
                                       profile: profile == Profile.personalID ? nil : profile, gradient: arc.gradient)
@@ -4021,7 +4036,7 @@ final class Browser: NSObject, ObservableObject {
                     made += 1
                 }
             }
-            if all.count != Spaces.read().count {
+            if all != before {
                 Spaces.write(all)
                 spaces = Spaces.read(profile: profileID)
             }
@@ -4093,13 +4108,6 @@ final class Browser: NSObject, ObservableObject {
                 added += takeAsleep(pages, into: target.id, files: true)
             }
         }
-        // The home there was before, untouched — no pins and no tab but an
-        // empty one — is replaced by the spaces that came, as in Arc, rather
-        // than left beside them as a "Personal" nobody uses.
-        if targets.contains(where: { $0.profile == profileID && $0.id != home }), !targets.contains(where: { $0.id == home }),
-           isUntouched(home) {
-            deleteSpace(home)
-        }
         // The spaces that came, made ahead of time as at launch, so a swipe
         // or the map shows their rows at once (idea 1109). Spaces turned on
         // above told the window while the list was still the old one, and
@@ -4127,13 +4135,15 @@ final class Browser: NSObject, ObservableObject {
     /// tab in the group of that name, made if missing and folded as it was.
     /// Kept whether or not tab groups are turned on, as takeAsleep keeps
     /// Arc's folders. Nothing twice: a page already in the row, or a pin
-    /// already there, isn't added again.
+    /// already there, isn't added again. `into`: another space of this
+    /// window's for all of it, whatever space is on screen.
     @discardableResult
-    func takeSession(_ snapshot: SessionImport.Snapshot, from source: ImportSource? = nil, profile: String? = nil)
-        -> (pins: Int, tabs: Int, groups: Int) {
+    func takeSession(_ snapshot: SessionImport.Snapshot, from source: ImportSource? = nil, profile: String? = nil,
+                     into chosen: UUID? = nil) -> (pins: Int, tabs: Int, groups: Int) {
         let all = snapshot.capped().windows.joined()
         var brought: [URL] = []
-        var defs = Pins.defs(spaceID)
+        let space = chosen ?? spaceID
+        var defs = Pins.defs(space)
         let had = defs
         for page in all where page.pinned && !had.contains(where: { Browser.samePin($0, page.url) })
             && !defs.contains(where: { $0.home == page.url.absoluteString }) {
@@ -4144,8 +4154,19 @@ final class Browser: NSObject, ObservableObject {
         }
         let pins = defs.count - had.count
         if pins > 0 {
-            Pins.set(spaceID, defs, from: self)
-            pinsChanged(in: spaceID)
+            Pins.set(space, defs, from: self)
+            pinsChanged(in: space)
+        }
+        // All of it into another space than the one on screen (takeSpaces).
+        if space != spaceID {
+            let pages = all.filter { !$0.pinned }
+            let before = (parked[space]?.groups ?? readRow(space).groups ?? []).count
+            let placed = takeAsleep(pages.map { page in
+                (ArcSidebar.Item(title: page.title, url: page.url), page.group.flatMap { snapshot.groups[$0]?.title })
+            }, into: space)
+            let after = (parked[space]?.groups ?? readRow(space).groups ?? []).count
+            adoptIcons(for: brought + pages.map(\.url), from: source, profile: profile)
+            return (pins, placed, after - before)
         }
         // A tab open in one of Zen's spaces goes to the space here of that
         // name — the one its spaces import made, or one you already had —
@@ -4213,7 +4234,7 @@ final class Browser: NSObject, ObservableObject {
     /// ago, when nothing had been put there for them yet: without this every
     /// one of them wears a letter until its page is opened, which is the only
     /// other way an icon arrives (see Favicons.fetch).
-    private func adoptIcons(for urls: [URL], from source: ImportSource?, profile: String?) {
+    func adoptIcons(for urls: [URL], from source: ImportSource?, profile: String?) {
         guard let source, !urls.isEmpty else { return }
         DispatchQueue.global(qos: .utility).async {
             let icons = source.icons(profile: profile, for: urls)
@@ -6147,7 +6168,7 @@ final class Browser: NSObject, ObservableObject {
 
     func toggleTabGroup(_ id: UUID) {
         guard let index = tabGroups.firstIndex(where: { $0.id == id }) else { return }
-        tabGroups[index].collapsed.toggle()
+        folding { tabGroups[index].collapsed.toggle() }
         writeSession(now: true)
     }
 
@@ -6157,8 +6178,10 @@ final class Browser: NSObject, ObservableObject {
     /// front if that is one of its own, as one folded by hand does.
     func foldAllGroups(_ fold: Bool) {
         guard tabGroups.contains(where: { $0.collapsed != fold }) else { return }
-        for index in tabGroups.indices where tabGroups[index].collapsed != fold {
-            tabGroups[index].collapsed = fold
+        folding {
+            for index in tabGroups.indices where tabGroups[index].collapsed != fold {
+                tabGroups[index].collapsed = fold
+            }
         }
         writeSession(now: true)
     }

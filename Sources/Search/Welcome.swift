@@ -38,7 +38,8 @@ struct WelcomePanel: View {
     @State private var wantsPasswords = true
     @State private var wantsHistory = true
     @State private var wantsBookmarks = true
-    /// Each of its profiles into a profile of its own here (see takeProfiles).
+    /// Each of its profiles into a profile of its own here (see
+    /// takeProfiles), or Dia's, which are its spaces, into a space.
     @State private var wantsProfiles = true
     /// Its store extensions, fresh from the Chrome Web Store, each asked about.
     @State private var wantsExtensions = true
@@ -432,7 +433,9 @@ struct WelcomePanel: View {
                             Toggled("Spaces and pins", "Your spaces, pinned tabs and folders, as you left them", on: $wantsArcSpaces)
                         }
                         if let list = profileLists[chosen.id], list.count > 1 {
-                            Toggled("Profiles", "\(list.count) — \(ListFormatter.localizedString(byJoining: list.map(\.name))), each a profile here",
+                            Toggled(chosen.profilesAreSpaces ? "Spaces" : "Profiles",
+                                    "\(list.count) — \(ListFormatter.localizedString(byJoining: list.map(\.name))), "
+                                    + (chosen.profilesAreSpaces ? "each a space here, with its open tabs" : "each a profile here"),
                                     on: Binding(get: { wantsProfiles }, set: { wantsProfiles = $0; brought = nil; count(chosen) }))
                         }
                         let fresh = freshExtensions(preview)
@@ -528,6 +531,7 @@ struct WelcomePanel: View {
             || (wantsBookmarks && preview?.bookmarks != 0)
             || (wantsHistory && preview?.places != 0)
             || (wantsExtensions && !fresh.isEmpty)
+            || (source.profilesAreSpaces && eachProfile(source))
     }
 
     /// An extension's name as it should read: one loaded from a folder
@@ -822,7 +826,13 @@ struct WelcomePanel: View {
                 }
             }
         }
-        if each, wantsBookmarks || wantsHistory {
+        if each, source.profilesAreSpaces {
+            group.enter()
+            browser.takeSpaces(from: source, bookmarks: wantsBookmarks, history: wantsHistory) { take in
+                lines.append(Browser.said(take))
+                group.leave()
+            }
+        } else if each, wantsBookmarks || wantsHistory {
             group.enter()
             browser.takeProfiles(from: source, bookmarks: wantsBookmarks, history: wantsHistory) { takes in
                 let marks = takes.reduce(0) { $0 + $1.bookmarks }

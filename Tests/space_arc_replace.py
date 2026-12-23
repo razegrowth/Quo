@@ -6,8 +6,8 @@ synthetic StorableSidebar.json, never anyone's real Arc data) is imported
 into a hidden probe twice:
 
 - into a fresh world, whose first space "Personal" holds nothing but an
-  empty tab: it is replaced, the list is Work and Study, Work on screen and
-  the profile's home, through a relaunch;
+  empty tab: Work becomes it, the list is Work and Study, Work on screen and
+  the profile's home, through a relaunch, and again when brought in twice;
 - into a world whose first space has a page open: it stays, beside them.
 
 Nothing here makes, shows or brings forward a window.
@@ -41,6 +41,10 @@ def main():
         t.ok("the untouched Personal is replaced: Work and Study", names() == ["Work", "Study"], names())
         t.ok("Work is on screen and the home", st["current"] == "Work" and st["home"] == keep.ids()["Work"],
              (st["current"], st["home"]))
+        t.ok("it is the first space made into Work, which sync never drops",
+             st["home"] == "00000000-0000-0000-0000-000000000001", st["home"])
+        again = sv.cmd({"do": "import", "from": "Arc", "what": ["spaces"]}).get("arc") or {}
+        t.ok("brought in again, no space more", again.get("spaces") == 0 and names() == ["Work", "Study"], (again, names()))
         groups, _ = keep.kept("Study")
         t.ok("Study kept its folder", groups == {keep.FOLDERS["Study"]: keep.PAGES["Study"]}, groups)
         sv.quit()

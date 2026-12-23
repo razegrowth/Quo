@@ -1400,6 +1400,42 @@ final class Bench {
                 answer(["path": path, "size": [view.bounds.width, view.bounds.height]])
             }
 
+        case "foldframes":
+            // A tab group ("group") or pin folder ("folder") folded or opened
+            // as a click does, and the edges its rows were cut at, frame by
+            // frame (FoldMotion.swift): [id, how far gone, edge]. With "path",
+            // the column drawn to PATH-MS.png as it moves. Test runs only.
+            guard Store.testing, let view = browser.window?.contentView else { answer(["error": "foldframes: a window, test runs only"]); return }
+            FoldTrace.frames = []
+            if let name = request["group"] as? String, let group = browser.tabGroups.first(where: { $0.name == name }) {
+                browser.toggleTabGroup(group.id)
+            } else if let name = request["folder"] as? String, let folder = browser.pinFolders.first(where: { $0.name == name }) {
+                browser.togglePinFolder(folder.id)
+            } else { answer(["error": "foldframes: no such group or folder"]); return }
+            let began = Date()
+            var shots: [Int] = []
+            var pictures: [(Int, NSBitmapImageRep)] = []
+            let column = NSRect(x: 0, y: view.isFlipped ? 0 : max(0, view.bounds.height - 460), width: browser.prefs.columnWidth, height: min(460, view.bounds.height))
+            func frame() {
+                let at = Int(Date().timeIntervalSince(began) * 1000)
+                if request["path"] != nil, let rep = view.bitmapImageRepForCachingDisplay(in: column) {
+                    view.cacheDisplay(in: column, to: rep)
+                    pictures.append((at, rep))
+                }
+                shots.append(at)
+                guard at < 600 else {
+                    // Written once it is over: writing took most of a frame's time.
+                    for (at, rep) in pictures {
+                        try? rep.representation(using: .png, properties: [:])?
+                            .write(to: URL(fileURLWithPath: "\(request["path"] as? String ?? "")-\(String(format: "%04d", at)).png"))
+                    }
+                    answer(["shots": shots, "edges": FoldTrace.frames.map { [String($0.id.uuidString.prefix(8)).lowercased(), Double($0.gone), Double($0.edge)] as [Any] }])
+                    return
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { frame() }
+            }
+            DispatchQueue.main.async { frame() }
+
         case "tabpreview":
             // The pointer resting on a tab's row in the column, or leaving
             // it ("over": false), through the row's own hover answer as
@@ -2398,6 +2434,17 @@ final class Bench {
             }
             // Every profile into one of its own here, as the sheet does with
             // Profiles on: "profiles" with "bookmarks" and/or "history".
+            if what.contains("profiles"), source.profilesAreSpaces {
+                browser.takeSpaces(from: source, bookmarks: what.contains("profile-bookmarks"),
+                                   history: what.contains("profile-history")) { take in
+                    out["spaces-taken"] = ["names": take.names, "made": take.made, "bookmarks": take.bookmarks,
+                                           "already": take.already, "places": take.places, "pins": take.pins,
+                                           "tabs": take.tabs, "groups": take.groups, "said": Browser.said(take)]
+                    out["profilesHere"] = Profiles.shared.list.map(\.name)
+                    finish()
+                }
+                return
+            }
             if what.contains("profiles") {
                 browser.takeProfiles(from: source, bookmarks: what.contains("profile-bookmarks"),
                                      history: what.contains("profile-history")) { takes in
@@ -5618,6 +5665,7 @@ final class Bench {
                 "every": browser.everySpace.map(\.name),
                 "on": browser.prefs.usesSpaces,
                 "current": browser.space.name,
+                "home": browser.homeSpaceID.uuidString,
                 "spaces": browser.spaces.map { ["name": $0.name, "id": $0.id.uuidString, "downloads": $0.downloads ?? "", "shared": $0.sharesSignIns == true] },
                 "parked": browser.parked.map { [$0.key.uuidString: $0.value.tabs.count] },
                 "tabs": browser.tabs.count,

@@ -10,6 +10,8 @@ import SwiftUI
 // Chrome's "Default" — comes into this window's, unless another here goes
 // by its name. Passwords and extensions are shared by every profile here,
 // as in Safari, so they come once, from all of them.
+//
+// Dia's are its spaces, and come as spaces instead (takeSpaces).
 
 extension Browser {
     /// What one of the other browser's profiles brought, and where to.
@@ -89,6 +91,132 @@ extension Browser {
         return (Profiles.shared.add(named: profile.name).id, true)
     }
 
+    // MARK: - Dia's spaces
+
+    /// What Dia's spaces brought, all of them together.
+    struct SpacesTake: Equatable {
+        /// The spaces here they went into, in order.
+        var names: [String] = []
+        var made = 0
+        var bookmarks = 0
+        var already = 0
+        var places = 0
+        var pins = 0
+        var tabs = 0
+        var groups = 0
+        /// Its bookmarks couldn't all be read, so what came before was kept.
+        var kept = false
+    }
+
+    /// Every space of a browser whose spaces are its profiles (see
+    /// ImportSource.profilesAreSpaces), each into a space of this window's
+    /// profile: the one of its name, or for its first a home space nothing
+    /// was put in, or else a new one. A new one has sign-ins and a history of its own, as
+    /// it had there. The tabs its session file has open come asleep, in
+    /// their groups, any marked pinned as pins; Dia's own pins and sleeping
+    /// tabs are only in its encrypted database. Bookmarks here are a profile's, so the first's come as
+    /// they are and each other space's in a folder of its name. Unlike a
+    /// profile, a space with nothing in it still comes: it is in the
+    /// sidebar there, so it is here.
+    func takeSpaces(from source: ImportSource, bookmarks wantsMarks: Bool, history wantsPlaces: Bool,
+                    replacing: Bool = false, then done: @escaping (SpacesTake) -> Void) {
+        let first = source.firstProfile
+        DispatchQueue.global(qos: .userInitiated).async {
+            let read = source.profiles.map { profile in
+                (profile: profile,
+                 marks: wantsMarks ? source.bookmarkRead(profile: profile.id) : (nodes: [Bookmark](), complete: true),
+                 places: wantsPlaces ? source.places(profile: profile.id) : [],
+                 session: source.openSession(profile: profile.id))
+            }
+            DispatchQueue.main.async {
+                var out = SpacesTake()
+                if !self.prefs.usesSpaces { self.prefs.usesSpaces = true }
+                var used = Set<UUID>()
+                var marks: [Bookmark] = []
+                for entry in read {
+                    let isFirst = entry.profile.id == first
+                    let (space, made) = self.spaceHere(for: entry.profile, first: isFirst, used: used)
+                    used.insert(space)
+                    if made { out.made += 1 }
+                    let name = self.spaces.first { $0.id == space }?.name ?? entry.profile.name
+                    out.names.append(name)
+                    if !entry.marks.nodes.isEmpty {
+                        marks += isFirst ? entry.marks.nodes : [Bookmark.folder(name, entry.marks.nodes)]
+                    }
+                    if !entry.places.isEmpty {
+                        let history = Spaces.history(for: space)
+                        for place in entry.places { history.take(place.url, title: place.title, count: place.count, last: place.last) }
+                        history.settle()
+                        out.places += entry.places.count
+                    }
+                    let got = self.takeSession(entry.session, from: source, profile: entry.profile.id, into: space)
+                    out.pins += got.pins
+                    out.tabs += got.tabs
+                    out.groups += got.groups
+                }
+                if replacing, wantsMarks, let earlier = ImportRecords.of(source.name), !earlier.bookmarkIDs.isEmpty {
+                    if read.allSatisfy(\.marks.complete) {
+                        self.bookmarks.withdraw(earlier.bookmarkIDs)
+                        ImportRecords.forgetBookmarks(source.name)
+                    } else {
+                        out.kept = true
+                    }
+                }
+                let (added, already, ids) = self.bookmarks.takeNoting(marks, from: source.name)
+                out.bookmarks = added
+                out.already = already
+                self.adoptIcons(for: Bookmarks.urls(marks), from: source, profile: nil)
+                // Their rows made now, so the first swipe finds them there
+                // (see takeArc).
+                self.preloadSpaces()
+                self.writeSession(now: true)
+                ImportRecords.note(source.name, bookmarks: ids, bookmarks: added, places: out.places,
+                                   spaces: out.made, pinned: out.pins)
+                done(out)
+            }
+        }
+    }
+
+    /// The space here for one of the other browser's, and whether it was
+    /// made for it. `used`: the ones already taken by this import, so two of
+    /// one name there stay two here.
+    private func spaceHere(for profile: ImportSource.Profile, first: Bool, used: Set<UUID>) -> (id: UUID, made: Bool) {
+        if let same = spaces.first(where: {
+            !used.contains($0.id) && $0.name.localizedCaseInsensitiveCompare(profile.name) == .orderedSame
+        }) { return (same.id, false) }
+        // Only while nothing of yours is in it, as with Arc's (takeArc): in
+        // use, its pages would be mixed with yours under another name.
+        if first, !used.contains(homeSpaceID), isUntouched(homeSpaceID) {
+            renameSpace(homeSpaceID, to: profile.name)
+            return (homeSpaceID, false)
+        }
+        // A picture its name asks for, or else one no other space has.
+        let asked = Arc.symbol(emoji: nil, name: profile.name)
+        let icon = asked == "briefcase" || spaces.contains { $0.symbol == asked } ? freeIcon : asked
+        let made = Space(id: UUID(), name: profile.name, colour: 0, icon: icon, sharesSignIns: false,
+                         profile: profileID == Profile.personalID ? nil : profileID)
+        spaces.append(made)
+        Spaces.write(spaces, profile: profileID)
+        return (made.id, true)
+    }
+
+    /// What came of the spaces, in a line: "3 spaces (2 new): Personal, Work
+    /// and Side — 31 tabs, 2 tab groups, 120 bookmarks, 900 places".
+    static func said(_ take: SpacesTake) -> String {
+        func count(_ n: Int, _ one: String) -> String { n == 1 ? "1 \(one)" : "\(n.formatted()) \(one)s" }
+        let names = ListFormatter.localizedString(byJoining: take.names)
+        var parts: [String] = []
+        for (n, one) in [(take.pins, "pin"), (take.tabs, "tab"), (take.groups, "tab group"),
+                         (take.bookmarks, "bookmark"), (take.places, "place")] where n > 0 {
+            parts.append(count(n, one))
+        }
+        if take.made == 0, parts.isEmpty { return "Everything in \(names) was here already" }
+        return count(take.names.count, "space") + (take.made > 0 ? " (\(take.made) new)" : "") + ": \(names)"
+            + (parts.isEmpty ? "" : " — " + parts.joined(separator: ", ")) + (take.kept ? "; what came before was kept, as not all bookmarks could be read" : "")
+    }
+
+    // MARK: - what came of it
+
     /// What came of the profiles, in a line: "Work (new): 120 bookmarks,
     /// 900 places · Personal: 40 bookmarks".
     static func said(_ takes: [ProfileTake]) -> String {
@@ -151,6 +279,25 @@ enum ExtensionImport {
     static func fresh(_ addons: [ImportSource.Addon]) -> [ImportSource.Addon] {
         let have = Set(Extensions.shared.installed.map(\.id))
         return addons.filter { $0.comes && !have.contains($0.id) }
+    }
+}
+
+extension ImportSource {
+    /// Whether what it calls profiles are the spaces in its sidebar. Dia
+    /// gives each space a profile, named after it, and moves Arc's spaces in
+    /// as profiles; as profiles here they went behind the badge at the
+    /// column's foot, with no pins or tabs in them. Its own list of spaces
+    /// is in an encrypted database, which is never opened: the names come
+    /// from Local State, and what is in them from each profile's files.
+    var profilesAreSpaces: Bool {
+        if case .chromium(let source) = self { return source.name == "Dia" }
+        return false
+    }
+
+    /// The open tabs of one of a Chromium browser's profiles.
+    func openSession(profile: String) -> SessionImport.Snapshot {
+        if case .chromium(let source) = self { return Chromium.sessions(in: source, profile: profile) }
+        return .init()
     }
 }
 

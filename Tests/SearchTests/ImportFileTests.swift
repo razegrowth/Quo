@@ -390,6 +390,9 @@ final class ImportFileTests: XCTestCase {
         try FileManager.default.createDirectory(at: oldArcFolder, withIntermediateDirectories: true)
         let previousProfiles = Set(Profiles.shared.list.map(\.id))
         defer {
+            // The page is not left for the next test's window.
+            Browsers.discard(browser)
+            Session.write(now: true, space: Space.firstID, Session.Shape(tabs: [], active: 0))
             for space in Spaces.read() where space.name == workName || space.name == personalName {
                 Pins.forget(space.id)
                 Session.erase(space: space.id)
@@ -431,6 +434,9 @@ final class ImportFileTests: XCTestCase {
             XCTFail("Arc's pinned folder was flattened while reading the sidebar")
         }
 
+        // A page in the first space: it stays, and Arc's come in beside it.
+        // Empty, Arc's first becomes it (Tests/space_arc_replace.py).
+        browser.tabs.last?.restore(url: URL(string: "about:blank#kept")!, title: "Kept")
         let result = browser.takeArc(imported)
         ImportRecords.note(source.name, spaces: result.spaces, pinned: result.pins + result.tabs)
         XCTAssertEqual(result.spaces, 2)
@@ -448,6 +454,7 @@ final class ImportFileTests: XCTestCase {
         let work = try XCTUnwrap(browser.spaces.first { $0.name == workName })
         XCTAssertNil(browser.spaces.first { $0.name == personalName }, "another profile's space never shows in this window")
         let personal = try XCTUnwrap(Spaces.read().first { $0.name == personalName })
+        XCTAssertNotEqual(work.id, browser.homeSpaceID)
         XCTAssertEqual(work.sharesSignIns, true)
         XCTAssertEqual(work.profileID, browser.profileID)
         XCTAssertEqual(personal.sharesSignIns, true)

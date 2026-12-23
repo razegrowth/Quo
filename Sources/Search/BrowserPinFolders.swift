@@ -138,7 +138,7 @@ extension Browser {
         var folders = pinFolders
         guard let index = folders.firstIndex(where: { $0.id == id }), folders[index].collapsed != folded else { return }
         folders[index].collapsed = folded
-        savePinFolders(folders)
+        folding { savePinFolders(folders) }
     }
 
     func togglePinFolder(_ id: UUID) {
