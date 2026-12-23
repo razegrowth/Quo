@@ -77,6 +77,9 @@ FEEDTEAM="${SEARCH_FEED_TEAM:-}"
 TELEMETRYAPP="${SEARCH_TELEMETRY_APP:-}"
 TELEMETRYSPACE="${SEARCH_TELEMETRY_NAMESPACE:-}"
 TELEMETRYTEST="${SEARCH_TELEMETRY_TEST:-}"
+# A fork with a disk image window of its own (SEARCH_INSTALLER, a folder with
+# a background.swift and a dmg.py in it): Search's is Installer.
+INSTALLER="${SEARCH_INSTALLER:-Installer}"
 APP="$OUT/$NAME.app"
 # Asked for with SEARCH_DEV=1, a dev build, on a yellow plate and named for
 # the feature it's built from: "Search-split-view" in the menu bar, the Dock
@@ -417,8 +420,8 @@ echo "built: $APP as $SHOWN ($VERSION, $ARCH, build $BUILD)"
 [ "$STEP" = "app" ] && exit 0
 
 # The disk image: the app beside a shortcut to Applications, on a white
-# window with an arrow between them — drawn by Installer/background.swift and
-# laid out by Installer/dmg.py through dmgbuild, which writes the Finder's
+# window with an arrow between them — drawn by $INSTALLER/background.swift and
+# laid out by $INSTALLER/dmg.py through dmgbuild, which writes the Finder's
 # layout file itself, so no Finder is scripted and no window opens mid-build.
 # dmgbuild is installed into .build the first time, and needs Python 3 and a
 # network then; without it the image is the plain one it always was.
@@ -430,10 +433,10 @@ if [ ! -x "$DMGBUILD" ]; then
   { python3 -m venv .build/dmgbuild && .build/dmgbuild/bin/pip install --quiet "dmgbuild==1.6.7"; } >/dev/null 2>&1 || true
 fi
 if [ -x "$DMGBUILD" ] \
-  && swift Installer/background.swift "$ART" >/dev/null \
+  && swift "$INSTALLER/background.swift" "$ART" >/dev/null \
   && tiffutil -cathidpicheck "$ART/background.png" "$ART/background@2x.png" -out "$ART/background.tiff" >/dev/null 2>&1
 then
-  "$DMGBUILD" -s Installer/dmg.py \
+  "$DMGBUILD" -s "$INSTALLER/dmg.py" \
     -D app="$APP" -D background="$ART/background.tiff" -D icon="$APP/Contents/Resources/AppIcon.icns" \
     "$NAME" "$DMG" >/dev/null
 else

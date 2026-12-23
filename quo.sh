@@ -50,7 +50,7 @@ export SEARCH_NAME=Quo SEARCH_BUNDLE_ID=com.edinabazi.quo SEARCH_ICON="${QUO_ICO
   SEARCH_FEEDBACK="https://github.com/$REPO/issues/new" \
   SEARCH_FEED_URL="https://github.com/$REPO/releases/latest/download/appcast.json" \
   SEARCH_FEED_TEAM="$TEAM" SEARCH_NOTARY_PROFILE=quo SEARCH_NOTES=QUO_NOTES.md \
-  SEARCH_MARK=Icon/quo-mark.svg SEARCH_MARK_FRACTION=0.56
+  SEARCH_MARK=Icon/quo-mark.svg SEARCH_MARK_FRACTION=0.56 SEARCH_INSTALLER=Installer/Quo
 # How many people use Quo: TelemetryDeck, once a day (Telemetry.swift). The
 # app id isn't a secret, it ships inside the app. Every build but a release
 # sends as a test, which TelemetryDeck keeps out of the real numbers.
