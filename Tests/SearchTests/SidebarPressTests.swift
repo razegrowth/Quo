@@ -20,7 +20,9 @@ final class SidebarPressTests: XCTestCase {
             browser.closeAll()
         }
         restorePreferences?()
+        restorePreferences = nil
         if let activationPolicy { NSApp.setActivationPolicy(activationPolicy) }
+        activationPolicy = nil
         windows.removeAll()
         browsers.removeAll()
         try await settle()
@@ -335,12 +337,17 @@ final class SidebarPressTests: XCTestCase {
 
     private func makeBrowser() -> Browser {
         _ = NSApplication.shared
-        activationPolicy = NSApp.activationPolicy()
+        // A test can make more than one browser: only the first saves what
+        // tearDown puts back, or the second saves this test's own settings
+        // (Split View off among them) and they outlive it.
+        if activationPolicy == nil { activationPolicy = NSApp.activationPolicy() }
         NSApp.setActivationPolicy(.prohibited)
         let prefs = Shared.prefs
-        let previous = (prefs.sidebar, prefs.usesTabGroups, prefs.splitView, prefs.listsPins, prefs.roomyTabs)
-        restorePreferences = {
-            (prefs.sidebar, prefs.usesTabGroups, prefs.splitView, prefs.listsPins, prefs.roomyTabs) = previous
+        if restorePreferences == nil {
+            let previous = (prefs.sidebar, prefs.usesTabGroups, prefs.splitView, prefs.listsPins, prefs.roomyTabs)
+            restorePreferences = {
+                (prefs.sidebar, prefs.usesTabGroups, prefs.splitView, prefs.listsPins, prefs.roomyTabs) = previous
+            }
         }
         let browser = emptySidebarBrowser()
         browsers.append(browser)
